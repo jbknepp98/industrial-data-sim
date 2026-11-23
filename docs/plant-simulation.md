@@ -35,14 +35,17 @@ PlantSim 3.0 adds a second engine that runs a **plant design**: a structured
 description of any plant (steel, a data center hall, a biologics suite), written by
 the AI in the interview. Plants described on this page keep the 2.0 engine. The
 design format, its core tables and every loader error code are documented in
-[plant-design-format.md](plant-design-format.md); the first hand-written design is
-[examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json).
-Status (phases 1-4 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
+[plant-design-format.md](plant-design-format.md); the three hand-written proving
+designs are [steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json),
+[datacenter-hall.json](../examples/designs/datacenter-hall.json) and
+[biologics-suite.json](../examples/designs/biologics-suite.json).
+Status (phases 1-5 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
 its loader and the formula language exist (every formula is compiled when a design
-loads), and the 3.0 engine runs a design's assets, failures and maintenance, and its
-material: operations, buffers with starvation and blocking, lots and genealogy, demand
-and orders (see [3.0 engine](#30-engine) at the end of this page). Rules, signals,
-quality and stories follow in phase 5; nothing hosts a design yet.
+loads), and the 3.0 engine runs a whole design: assets, failures and maintenance,
+operations, buffers with starvation and blocking, lots and genealogy, demand and
+orders, rules writing domain rows, tags, quality checks and holds, stories, and a
+preview (see [3.0 engine](#30-engine) at the end of this page). Nothing hosts a
+design yet (Phase 6).
 
 ## Commands
 
@@ -1164,17 +1167,15 @@ when asked, a snapshot; and for the material: buffer level segments, finished
 batches, cycles and runs (`OperationRecords`, with phase spans), lots with their
 parents, orders, demand firings, and per-operation and per-buffer totals since the
 plant start. `options.PlantedFailures` plants a failure of a mode at an instant
-(optionally with a fixed repair time): the test hook for the cascade and the mechanism
-Phase 5's story failures will use. It sits beside the 2.0 engine and shares only
+(optionally with a fixed repair time): the test hook for the cascade. It sits beside the 2.0 engine and shares only
 plumbing with it (`Core/Plant/Shared`: the event key and whole-second rounding, the
 change log, readable id allocation), moved out of `PlantEngine` without changing its
 output: `PlantGoldenOutputTests` hashes the change log and a tag grid of
 bluebird-bev and every available storyline on each base over 7 days, recorded before
-the move. Status: phases 3-4 of the 3.0 plan (assets, failures, maintenance, core
-tables, snapshots; operations, buffers, lots, demand). Until Phase 5, formulas run by
-the engine cannot read signals or `lookup()` (a formula that does fails at run time and
-is reported once); `latest()` reads the rows the engine writes, and demand fields read
-their `event.*`.
+the move. Status: phases 3-5 of the 3.0 plan. Since Phase 5 the run also holds the
+rows rules wrote (`RuleWrites`), the quality results (`QualityResults`), the story
+moments (`StoryMoments`) and the tags (`Signals`, an `ISignalSource`), and
+`DesignPreview.Build(run)` summarizes it.
 
 ### Events and their order
 
@@ -1183,11 +1184,14 @@ elapsed), `FailureDue`, `FailureDetected`, `WorkOrderAssign`, `WorkOrderStart`,
 `WorkOrderComplete`, `ShiftStart`, `PreventiveDue`, `Timer` (an asset's periodic
 condition and rate check), `OperationEnd` (a batch or cycle has processed),
 `OperationBoundary` (a continuous lot size or order reached), `BufferWatch`,
-`ChangeoverDone`, `DemandDue` and `PlantedFailure`. Event times round up to whole
+`ChangeoverDone`, `DemandDue`, `PlantedFailure`, and since Phase 5 `PatternTimer` (a
+`timer:` period of rules and checks), `StoryEvent`, `StoryFailure` (a story failure,
+retried while its asset is out of service) and `HoldRelease`. Event times round up to whole
 seconds (except a buffer's empty or full watch, which rounds down; see below). Events
 at the same instant run completions (work orders, batch ends, lot boundaries) first,
-then failures and detections, then transitions, condition checks, work starting,
-buffer watches and changeover ends, then preventive plans and demand, then
+then failures, detections and story events, then transitions, condition checks, work starting,
+buffer watches and changeover ends, then preventive plans, demand, timers and hold
+releases, then
 assignment; within one level, in the order they were queued. Shift starts, preventive
 due dates and demand firings are queued a day at a time as the clock reaches each day,
 with fixed calendar orders, so queuing them lazily cannot change the order. Every
@@ -1205,8 +1209,8 @@ start) and on every event touching the asset (its failure, the detection, a work
 starting or completing on it, an after delay). The highest `priority` wins, then the
 first declared. A new state holds at least until the next check or event. Each state
 is an `asset_states` row (inserted on entry, closed with its end and minutes) and a
-segment (`DesignStateSegment`: start, end, state, category, reason) that signals will
-read in Phase 5.
+segment (`DesignStateSegment`: start, end, state, category, reason); the timeline
+keeps the state marks signals read.
 
 ### Failures
 
@@ -1239,8 +1243,11 @@ are used up the asset fails:
 
 `failure.warning` is 1 - remaining running hours / lead hours (the longest symptom
 `leadHours`), clamped to 0..1, and 1 while the failure is unrepaired. The run records
-it as linear `DesignWarningSegment`s (only where it is above 0); `DesignRun.WarningAt`
-reads them, and symptom signals will in Phase 5.
+it as linear `DesignWarningSegment`s, only where it is above 0 and from the instant the
+ramp begins (so a symptom does not creep up over the days before its lead time);
+`DesignRun.WarningAt` reads them, and symptom signals read them through the timeline,
+together with story `degrade` ramps. A planted or story failure that comes before its
+clock is due shows no ramp, only the step to 1 at the failure.
 
 ### Preventive work
 
@@ -1279,7 +1286,10 @@ flows and buffers, never furnaces or fillers.
   Phases split the duration in proportion to their own durations. A pause stops the
   processing clock; resuming continues it. At the end outputs are evaluated and put
   into their buffers if they fit; otherwise the batch holds them and the asset waits
-  blocked. The next batch starts at once if it can.
+  blocked. Then the asset's conditions are checked (the end of a batch touches the
+  asset, and `op.done` is now true): a transition such as a bioreactor's
+  `culture -> turnaround when op.done` ends the run of batches; otherwise the next batch
+  starts at once if it can.
 - **Continuous**: the rate (per hour) times each flow's quantity per unit of rate gives
   each flow per hour. The rate and the flow quantities are evaluated when a run starts
   and at every check of the asset (`checkEvery`; an asset with a continuous operation
@@ -1301,8 +1311,8 @@ flows and buffers, never furnaces or fillers.
 
 A buffer's level changes in steps (batches take inputs at their start and put outputs
 at their end) and linearly (continuous flows). Its history is a list of linear
-`DesignBufferSegment`s; `DesignRun.BufferLevelAt` reads it (signals will, for
-`buffer("x").level`).
+`DesignBufferSegment`s; `DesignRun.BufferLevelAt` reads it, and signals read
+`buffer("x").level` from the timeline.
 
 - **Limits are exact**: when continuous consumers would empty a buffer, a watch event
   runs at the last whole second before it empties; the consumers stop there and their
@@ -1361,10 +1371,104 @@ operation makes to stock, and a running continuous operation takes a new order t
 moment it arrives. `DesignRun.Orders` lists each order's operation, start, completion
 and amount made.
 
+### Rules and domain rows
+
+Every occurrence (`operation.started|finished`, `asset.state`, `failure.detected|repaired`,
+`lot.created`, `demand`, `quality.result`, `story`, `timer`) is matched against the
+rules in declaration order at the instant it happens, then against the quality checks.
+An `insert` rule evaluates `when`, then the key; a key that already exists is the design
+error `design.rule.duplicate_key` (reported once per rule in `DesignRun.Issues` with
+the rule's path, the row is not written); otherwise every column starts empty and each
+`set` formula fills its column. An `update` rule finds the row by its key (`row.*`
+reads its values before the change); a key with no row is `design.rule.missing_row`
+unless `when` is false. A key formula that reads `row.*` visits every row of the table
+in first-write order (late orders). A key that is empty or fails is
+`design.rule.empty_key`. Rows go into the change log like every engine row, so the
+store applies them unchanged. Rule random draws are keyed by the rule's firing count
+(`rule:<id>.set.<column>`), never by order. `lookup(table, key, column)` reads any row
+of any table as it is now, `latest()` the most recent insert. `timer:<period>` fires at
+the plant start plus whole multiples of the period.
+
+### Tags (signals)
+
+`run.Signals` is an `ISignalSource` (`Tags`, `ValueAt(tag, utc)`; `DesignTag` has the
+name, JSON value type, unit, sample period, asset and range): a tag's value is a **pure
+function of the instant** and the run, so a host can sample any window in any order and
+a resumed plant publishes exactly what a straight run would.
+
+- **The timeline** (`DesignTimeline.cs`): the engine records, per asset, buffer, failure
+  and table, what the plant was doing: state marks, operation episodes (start, end,
+  processing stretches, phase shape, holding, lots), buffer level segments, warning
+  ramps, failure and work order spans, and every row's versions. An instant sees the
+  state after every change made at it. Signal formulas are evaluated against it at the
+  sample instant: `self.state`, `op.*` (continuous runs report progress 0 and no
+  amounts), `buffer()`, `failure.*`, `workOrder.*`, `lookup()` and `latest()` (rows as
+  of the instant), `story()` and time.
+- **Grid**: a tag samples at whole multiples of its `sample` since 0001-01-01 UTC (a 1h
+  tag on the hour), from the plant start; other instants give no sample.
+  `signal("other")` in a tag formula reads the other tag's last sample at or before the
+  instant.
+- **Value**: formula, plus each symptom of a failure whose warning is above 0, plus the
+  story effects on the tag (shift, hidden cause, red herring), plus the `noise` field
+  (stateless, keyed by tag and sample time), then the tag's type (integers rounded),
+  about seven significant digits, and **clamped** to `range`. `DesignSignals.Sample`
+  says whether a value had to be clamped; the preview counts them. A formula that fails
+  at an instant publishes no sample then (reported once in `DesignSignals.Issues`).
+- **previous() and sumLast()** make a formula stateful; such a tag is replayed along
+  its own grid from the start of the UTC day before the instant's day (never before the
+  plant start): `sumLast` windows (at most 24 h) are always complete, `previous(x)` is
+  the previous sample's value, and a value held with `previous(signal(...))` is held for
+  at least a day before falling back to its initial value. Each sample is computed at
+  most twice (once as the next day's warm-up).
+- **Engine-time reads**: rules, quality checks, demand fields and engine formulas read
+  `signal("tag")` as the tag's last published sample strictly before the instant, and
+  `mean()`/`integral()` as the time-weighted mean or integral (unit times hours) of the
+  published samples in the window (each sample holds until the next). Those samples
+  are final when read, so a heat's `energy_mwh` equals the integral of the published
+  power tag exactly.
+
+### Quality checks and holds
+
+A check samples every `sampleEvery`-th event of its pattern. Its parameter values are
+formulas (draws keyed by the check's result number); a result passes when every value
+is within its limits. A failed result with `onFail` opens a hold: a row in the hold
+table with the columns the engine knows (key `QH000001` style, from the table name's
+initials or first three letters and `id()`'s counters; `lot_id`/`batch_id`,
+`check_id`, `parameter`, `reason`, `held_utc`, `asset_id`, `status` on_hold, ...),
+the lot's `lots` row goes on_hold, and after the `release` formula's duration the row
+gets `released_utc`, the `disposition` and status released. Then `quality.result:<check>`
+is emitted (`check`, `lot` (the event's lot, else its input lot), `asset`, `passed`,
+`result("parameter")`). Results are `DesignRun.QualityResults`.
+
+### Stories
+
+Each story event is queued at its anchor-relative time and emits `story:<story>.<event>`
+for rules. `fail` fails the target mode (retrying every 10 minutes for up to 12 hours
+while the asset is out of service; the failure record's `Story` names the event);
+`degrade` ramps the failure's warning (and so its symptoms) from 0 at the event to 1
+at the story's next `fail` of that failure, else `hours` later where it plants the
+failure; `shift`, `hidden_cause` and `red_herring` move a target tag (see the format)
+or are markers that formulas read with `story("id").active` and `.progress`; `hold`
+forces the next quality result about its target to fail; `note` only marks the moment.
+`DesignRun.StoryMoments` lists, per event that fired, the planted and actual times, the
+tags and rows to look at (downtime and work order of a failure, the hold row, rows
+rules wrote on the story event) and what it reveals.
+
+### Preview
+
+`DesignPreview.Build(run, options?)` returns a `DesignPreviewReport`: every table's row,
+insert and update counts with example rows; every tag's range check (each sample, at
+most once a minute by default), raw minimum, maximum and mean and its values on an hourly
+grid; utilization and planned and unplanned downtime per area; buffer extremes; KPI
+values at the run's end (`rows`, `timeIn`, `produced`, `consumed`, `meanRepair`,
+`mean`, `integral` over the run); the story moments; and every run-time issue.
+`Summary()` is a plain-text, industry-neutral summary. For the three proving designs
+it reports no tag out of range and no issue (`DesignFixtureTests`).
+
 ### Snapshots
 
-`DesignSnapshot` (`DesignEngine.EngineVersion` 2, separate from 2.0's; version 1
-snapshots are refused) holds the
+`DesignSnapshot` (`DesignEngine.EngineVersion` 3, separate from 2.0's; older versions
+are refused) holds the
 pending events with their ordering keys, every failure stream's position, the
 counters (change sequence, event order, failures, engine and formula ids), the
 formula state store (`previous`, `sumLast`), the last good value of duration
@@ -1375,30 +1479,40 @@ buffer (level, net rate, open level segment, queued watch, lot queue, totals), e
 operation (batch or run in progress, phases and processing stretches, rates, open lot
 and its parents, current order and changeover, totals), each asset's wait, every
 demand generator (count and open orders), the latest row of each table, lot id
-counters, the instant flows are settled to and planted repair times. Resuming from a
-snapshot taken at any instant gives exactly the changes, segments, failures, warnings,
-occurrences, buffer segments, operation records, lots, orders, demand records and
-totals of a straight run after it (tested at random instants, including mid-outage). A
-snapshot of another engine version or another design (different seed, start, assets,
-failure modes, people, plans, buffers, operations or demand) is refused with
-`DesignSnapshotException`; the caller replays from the start.
+counters, the instant flows are settled to and planted repair times. Since version 3
+also the last 74 hours of the timeline (what a resumed run's tags and engine-time
+`mean()`/`integral()` can still read: two replay days plus a 24-hour window), each
+rule's firing count, each check's counters, armed story holds and open quality holds,
+and rows by what can still read them: every row (current values plus the window's
+versions) of tables that update rules change or formulas `lookup()`, every key of other
+tables insert rules write (a duplicate must still be found), and only recent rows of
+the rest. Pending story events, story failure retries, timers and hold releases are
+events. Resuming from a snapshot taken at any instant gives exactly the changes,
+segments, failures, warnings, occurrences, buffer segments, operation records, lots,
+orders, demand records, totals, rule writes, quality results, story moments and tag
+values of a straight run after it (tested at random instants, including mid-outage,
+for all three proving designs). A snapshot of another engine version or another design
+(different seed, start, assets, failure modes, people, plans, buffers, operations,
+demand, rules, checks, tags or stories) is refused with `DesignSnapshotException`; the
+caller replays from the start. A 30-day steel snapshot is about 4 MB of JSON (most of
+it buffer segments and the slab rows a rule updates); data center about 0.15 MB,
+biologics 0.06 MB.
 
-### Extension points for Phase 5
+### For the runtime (Phase 6)
 
-- New event kinds go in `DesignEventKind` with a priority in `DesignEventOrder`.
-- `Emit` records `asset.state`, `failure.detected`, `failure.repaired`,
-  `operation.started`, `operation.finished`, `lot.created` (target: the material) and
-  `demand` (target: the generator) occurrences with the event fields of the format;
-  rules match them at that point. `IFormulaContext.EventField` already serves
-  `event.*` from the current event's fields (`currentEvent` in `DesignDemand.cs`),
-  including the call fields `consumed`, `produced` and `phaseTime`.
-- Rule rows written with `Record` are tracked for `latest()` automatically;
-  `lookup()` and `row.*` still return nothing.
-- Signals read `DesignRun.Segments`, `Failures`, `Warnings`, `BufferSegments`
-  (`buffer().*` at any instant), `OperationRecords` (phase spans for `op.phase`, cycle
-  counts as prefix sums by end time), `Lots` and `DemandRecords` (pure data).
-- Story `fail` events can use the planted-failure mechanism (`PlantedFailure` event).
+- Tables: `DesignCoreTables.All` plus `design.Tables.Domain` with column types; the
+  change log uses the plain table names.
+- Tags: `run.Signals.Tags` (`DesignTag`: name, value type, unit, sample, range);
+  `ValueAt(tag, t)` is null off the tag's grid, so a host loops each tag on its own
+  grid. Values are pure: slices, retries and resumed runs publish the same samples.
+- A resumed run (`DesignEngine.Run(design, end, snapshot)`) answers tags from the
+  snapshot instant on; it needs no earlier rows.
+- Look-ahead: tags need none. Warning ramps come from each failure mode's clock, drawn
+  when it starts, and story ramps from the design, so a run only has to end after the
+  last instant sampled. Story events may be planted up to +72 h after the anchor.
 
-A 30-day steel run takes about 0.4 s on the Mac (about 31,000 changes, 24.5 heats and
-3,500 t of coil a day, about 197,000 buffer segments). `DesignEngineCoreTests` and
-`DesignProcessTests` cover the behavior above.
+A 30-day steel run takes about 3 s on the Mac (about 0.5 s without its rules; the
+rules' `integral()` and `mean()` over heats and coils read about 600,000 tag samples),
+the data hall about 1.5 s and the biologics suite 0.1 s. `DesignEngineCoreTests`,
+`DesignProcessTests`, `DesignRecordsSignalsTests`, `DesignStoryTests` and
+`DesignFixtureTests` cover the behavior above.

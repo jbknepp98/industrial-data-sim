@@ -6,8 +6,7 @@ namespace IndustrialDataSim.Core.Design;
 /// What a pending event of the 3.0 engine does. Events are plain data (no closures),
 /// so the whole queue can be saved in a snapshot and resumed exactly.
 /// Phase 4 added operations, buffers, changeovers, demand and planted failures; Phase 5
-/// adds its kinds here (rule timers, quality results, story moments) with a priority
-/// from <see cref="DesignEventOrder"/>.
+/// added timers of rules and checks, story events and story failures, and hold releases.
 /// </summary>
 internal enum DesignEventKind
 {
@@ -41,6 +40,14 @@ internal enum DesignEventKind
     DemandDue,
     /// <summary>A failure planted by the caller happens (Asset, Target = failure id, Minutes = repair override or 0).</summary>
     PlantedFailure,
+    /// <summary>A timer period of rules or quality checks elapsed (Target = the period in ticks); it queues the next one.</summary>
+    PatternTimer,
+    /// <summary>A story event's time has come (Target = story id, Index = event index).</summary>
+    StoryEvent,
+    /// <summary>A story failure (Target = story id, Index = event index, Version = attempt; retried while the asset is out of service).</summary>
+    StoryFailure,
+    /// <summary>A quality hold's release time (Target = hold key).</summary>
+    HoldRelease,
 }
 
 /// <summary>A pending event as data. Which fields are used depends on <see cref="Kind"/>.</summary>
@@ -71,10 +78,11 @@ internal static class DesignEventOrder
     public static int PriorityOf(DesignEventKind kind) => kind switch
     {
         DesignEventKind.WorkOrderComplete or DesignEventKind.OperationEnd or DesignEventKind.OperationBoundary => Completion,
-        DesignEventKind.FailureDue or DesignEventKind.FailureDetected or DesignEventKind.PlantedFailure => Failure,
+        DesignEventKind.FailureDue or DesignEventKind.FailureDetected or DesignEventKind.PlantedFailure
+            or DesignEventKind.StoryEvent or DesignEventKind.StoryFailure => Failure,
         DesignEventKind.Transition or DesignEventKind.Timer or DesignEventKind.WorkOrderStart
             or DesignEventKind.BufferWatch or DesignEventKind.ChangeoverDone => Transition,
-        DesignEventKind.PreventiveDue or DesignEventKind.DemandDue => Plan,
+        DesignEventKind.PreventiveDue or DesignEventKind.DemandDue or DesignEventKind.PatternTimer or DesignEventKind.HoldRelease => Plan,
         _ => Assignment // WorkOrderAssign, ShiftStart
     };
 }

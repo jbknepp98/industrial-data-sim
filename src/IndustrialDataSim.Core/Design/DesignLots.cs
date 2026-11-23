@@ -17,7 +17,7 @@ namespace IndustrialDataSim.Core.Design;
 //
 // Rows: a lot's core `lots` row is inserted when the lot is complete (status complete,
 // created_utc its start), then one `lot_genealogy` row per parent, then the
-// lot.created occurrence for rules (Phase 5).
+// lot.created occurrence for rules and quality checks.
 internal sealed partial class DesignSimulation
 {
     private readonly IdAllocator lotIds = new("");
@@ -28,6 +28,7 @@ internal sealed partial class DesignSimulation
     {
         var state = operation.State;
         state.Lot = null;
+        EpisodeLot(operation);
         state.LotStart = now;
         state.LotQuantity = 0;
         state.LotParents = [];
@@ -44,6 +45,7 @@ internal sealed partial class DesignSimulation
         var state = operation.State;
         if (state.Lot is { } lot && state.LotQuantity > 0) CompleteLot(operation, lot, state.LotQuantity, state.LotStart ?? state.Started);
         state.Lot = null;
+        EpisodeLot(operation);
         state.LotQuantity = 0;
         state.LotParents = [];
         state.LotTarget = null;

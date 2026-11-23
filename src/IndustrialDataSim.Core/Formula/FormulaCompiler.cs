@@ -44,6 +44,6 @@ public static class FormulaCompiler
             if (diagnostics.Count == 0) diagnostics.Add(new("design.formula.type", path, 1, "The formula did not compile."));
             return new(null, diagnostics);
         }
-        return new(new CompiledFormula(text, path, string.IsNullOrEmpty(identity) ? path : identity, body.Type, body, fallback, binder.SignalReferences.ToList()), []);
+        return new(new CompiledFormula(text, path, string.IsNullOrEmpty(identity) ? path : identity, body.Type, body, fallback, binder.SignalReferences.ToList()) { IsStateful = binder.UsesState, ReadsRow = binder.UsesRow, LookupTables = binder.LookupTables.Order(StringComparer.Ordinal).ToList() }, []);
     }
 }

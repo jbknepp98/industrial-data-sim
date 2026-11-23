@@ -118,6 +118,7 @@ internal sealed partial class DesignSimulation
     /// <summary>Starts the failure clocks of a running state, draws its after delays and opens warning segments.</summary>
     private void OnStateEntered(AssetRuntime asset)
     {
+        MarkState(asset);
         if (asset.IsRunning) ResumeFailureClocks(asset);
         var transitions = asset.Definition.Transitions;
         for (int i = 0; i < transitions.Count; i++)
@@ -185,15 +186,30 @@ internal sealed partial class DesignSimulation
     /// <summary>
     /// Ends each open warning segment of the asset now. The fraction moves only while
     /// the asset runs, so a segment that was not running ends at the value it started with.
+    /// While running it is the mode's clock (1 - remaining running hours / lead hours),
+    /// which is 0 until the lead time before the failure and then rises in a straight
+    /// line: a segment that started at 0 is recorded from the instant the rise began, so
+    /// a symptom never creeps up over the days before its lead time. The segment that ends
+    /// at a failure ends at the clock's value; a planted (or story) failure that comes
+    /// before its clock's due time therefore shows no ramp, only the step to 1.
     /// </summary>
     private void CloseWarnings(AssetRuntime asset)
     {
         foreach (var failure in asset.Failures)
         {
             if (failure.LeadHours <= 0) continue;
-            double to = asset.IsRunning ? WarningNow(asset, failure) : failure.WarningFrom;
-            if (now > failure.WarningSince && (failure.WarningFrom > 0 || to > 0))
-                warnings.Add(new(failure.Definition.Id, asset.Definition.Id, failure.WarningSince, now, failure.WarningFrom, to));
+            double to = asset.IsRunning && asset.RunningSince is { } since
+                ? Math.Clamp(1 - (failure.Remaining - (now - since).TotalHours) / failure.LeadHours, 0, 1)
+                : failure.WarningFrom;
+            var start = failure.WarningSince;
+            if (asset.IsRunning && failure.WarningFrom <= 0 && to > 0)
+            {
+                // The rise began to * lead hours of running before now.
+                var rise = now - TimeSpan.FromHours(to * failure.LeadHours);
+                if (rise > start) start = rise;
+            }
+            if (now > start && (failure.WarningFrom > 0 || to > 0))
+                RecordWarning(new(failure.Definition.Id, asset.Definition.Id, start, now, failure.WarningFrom, to));
             failure.WarningSince = now;
         }
     }

@@ -175,8 +175,12 @@ internal sealed partial class DesignParser
                 {
                     read.Check(fail, failPath, "holdTable", "release", "disposition");
                     string holdTable = read.Text(fail, "holdTable", failPath) ?? "";
-                    if (holdTable.Length > 0 && tables.Domain.All(t => t.Name != holdTable))
+                    var hold = tables.Domain.FirstOrDefault(t => t.Name == holdTable);
+                    if (holdTable.Length > 0 && hold is null)
                         read.Add("design.quality.unknown_table", failPath + ".holdTable", "Reference a domain table declared under tables.domain.");
+                    else if (hold is not null && !hold.Columns.Any(c => c.Name != hold.Key && DesignSimulation.HoldColumns.Contains(c.Name)))
+                        read.Add("design.quality.hold_table_columns", failPath + ".holdTable",
+                            $"The engine writes a hold row with the columns it knows; this table has none of them besides its key. Add some of: {string.Join(", ", DesignSimulation.HoldColumns)}.");
                     onFail = new(holdTable, read.Formula(fail, "release", failPath), read.Text(fail, "disposition", failPath) ?? "");
                 }
             }
@@ -207,9 +211,12 @@ internal sealed partial class DesignParser
                 string target = read.Text(storyEvent, "target", eventPath) ?? "";
                 if (target.Length > 0 && !targets.Contains(target))
                     read.Add("design.story.unknown_target", eventPath + ".target", "Reference an asset id, signal tag, failure id, operation id or material id declared in this design.");
-                return new DesignStoryEvent(read.Id(storyEvent, "id", eventPath) ?? "", at ?? TimeSpan.Zero,
-                    read.Enum<StoryEventKind>(storyEvent, "kind", eventPath, "design.story.invalid_kind"), target,
-                    StoryParameters(storyEvent, eventPath), DesignReaders.Has(storyEvent, "reveals") ? read.LongText(storyEvent, "reveals", eventPath) : null);
+                var kind = read.Enum<StoryEventKind>(storyEvent, "kind", eventPath, "design.story.invalid_kind");
+                var parameters = StoryParameters(storyEvent, eventPath);
+                if (target.Length > 0 && targets.Contains(target) && DesignReaders.Has(storyEvent, "kind"))
+                    CheckStoryEvent(kind, target, parameters, eventPath, assets, signals, failures, operations, materials);
+                return new DesignStoryEvent(read.Id(storyEvent, "id", eventPath) ?? "", at ?? TimeSpan.Zero, kind, target,
+                    parameters, DesignReaders.Has(storyEvent, "reveals") ? read.LongText(storyEvent, "reveals", eventPath) : null);
             });
             read.Unique(events.Select(e => e.Id), path + ".events", "story event id");
             return new DesignStory(read.Id(item, "id", path) ?? "", read.Text(item, "title", path) ?? "", read.LongText(item, "pitch", path) ?? "",
@@ -219,6 +226,60 @@ internal sealed partial class DesignParser
         return stories;
     }
 
+    /// <summary>The parameters each story event kind understands (see docs/plant-design-format.md, Stories).</summary>
+    private static readonly Dictionary<StoryEventKind, string[]> StoryParameterNames = new()
+    {
+        [StoryEventKind.Fail] = ["repairMinutes"],
+        [StoryEventKind.Degrade] = ["hours"],
+        [StoryEventKind.Shift] = ["offset", "rampHours", "hours"],
+        [StoryEventKind.HiddenCause] = ["offset", "rampHours", "rampDays", "hours"],
+        [StoryEventKind.RedHerring] = ["amplitude", "offset", "periodMinutes", "hours"],
+        [StoryEventKind.Hold] = ["parameter", "value"],
+        [StoryEventKind.Note] = [],
+    };
+
+    /// <summary>
+    /// Checks that a story event's target suits its kind (fail and degrade act on a failure
+    /// mode, hold on what a quality check is triggered by) and that its parameters are the
+    /// kind's own, of the right type. A tag-moving kind on a tag needs an offset or amplitude.
+    /// </summary>
+    private void CheckStoryEvent(StoryEventKind kind, string target, Dictionary<string, object> parameters, string path,
+        IReadOnlyList<DesignAsset> assets, IReadOnlyList<DesignSignal> signals, IReadOnlyList<DesignFailure> failures,
+        IReadOnlyList<DesignOperation> operations, IReadOnlyList<DesignMaterial> materials)
+    {
+        bool isFailureTarget = failures.Any(f => f.Id == target) || failures.Any(f => f.Asset == target);
+        bool isSignal = signals.Any(s => s.Tag == target);
+        switch (kind)
+        {
+            case StoryEventKind.Fail or StoryEventKind.Degrade when !isFailureTarget:
+                read.Add("design.story.invalid_target", path + ".target", $"A {DesignReaders.SnakeCase(kind.ToString())} event acts on a failure mode: target a failure id, or an asset that has failure modes.");
+                break;
+            case StoryEventKind.Hold when !(operations.Any(o => o.Id == target) || materials.Any(m => m.Id == target) || assets.Any(a => a.Id == target)):
+                read.Add("design.story.invalid_target", path + ".target", "A hold event forces the next quality result of an operation, a material's lot or an asset to fail: target an operation id, material id or asset id.");
+                break;
+        }
+        string[] allowed = StoryParameterNames[kind];
+        foreach (var (name, value) in parameters)
+        {
+            if (!allowed.Contains(name))
+            {
+                read.Add("design.story.unknown_parameter", path + ".parameters",
+                    allowed.Length == 0 ? $"A {DesignReaders.SnakeCase(kind.ToString())} event takes no parameters; remove them."
+                        : $"A {DesignReaders.SnakeCase(kind.ToString())} event takes these parameters: {string.Join(", ", allowed)}.");
+                continue;
+            }
+            bool positive = name is "hours" or "rampHours" or "rampDays" or "periodMinutes" or "repairMinutes";
+            if (name == "parameter" ? value is not string : value is not double number || (positive && number <= 0))
+                read.Add("design.story.invalid_parameter", path + ".parameters",
+                    name == "parameter" ? "parameter is the name of a quality parameter, as text."
+                        : positive ? $"{name} is a number above 0." : $"{name} is a number (in the tag's unit for offset and amplitude).");
+        }
+        if (isSignal && kind is StoryEventKind.Shift or StoryEventKind.HiddenCause && !parameters.ContainsKey("offset"))
+            read.Add("design.story.invalid_parameter", path + ".parameters", "A shift or hidden_cause of a tag needs offset: how far the tag moves, in its unit (negative for down).");
+        if (isSignal && kind == StoryEventKind.RedHerring && !parameters.ContainsKey("amplitude") && !parameters.ContainsKey("offset"))
+            read.Add("design.story.invalid_parameter", path + ".parameters", "A red_herring on a tag needs amplitude (a swing) or offset (a step), in the tag's unit.");
+    }
+
     private Dictionary<string, object> StoryParameters(JsonElement item, string path)
     {
         var result = new Dictionary<string, object>(StringComparer.Ordinal);
@@ -226,7 +287,7 @@ internal sealed partial class DesignParser
         string parametersPath = path + ".parameters";
         if (parameters.ValueKind != JsonValueKind.Object || parameters.EnumerateObject().Count() > 12)
         {
-            read.Add("design.story.invalid_parameter", parametersPath, "Use an object of up to 12 name-to-value entries, for example {\"drop\": 1.5, \"rampDays\": 14}.");
+            read.Add("design.story.invalid_parameter", parametersPath, "Use an object of up to 12 name-to-value entries, for example {\"offset\": -1.5, \"rampHours\": 48}.");
             return result;
         }
         foreach (var entry in parameters.EnumerateObject())

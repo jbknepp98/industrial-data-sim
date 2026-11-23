@@ -168,7 +168,7 @@ public class DesignLoaderTests
         ["signal bad type"] = (d => d["signals"]![1]!["type"] = "float", "design.signal.invalid_type", "$.signals[1].type"),
         ["signal bad sample"] = (d => d["signals"]![1]!["sample"] = "2h", "design.signal.invalid_sample", "$.signals[1].sample"),
         ["signal bad range"] = (d => d["signals"]![1]!["range"] = new JsonArray(140, 0), "design.signal.invalid_range", "$.signals[1].range"),
-        ["signal bad noise"] = (d => d["signals"]![1]!["noise"]!["kind"] = "pink", "design.signal.invalid_noise", "$.signals[1].noise.kind"),
+        ["signal bad noise"] = (d => d["signals"]![4]!["noise"]!["kind"] = "pink", "design.signal.invalid_noise", "$.signals[4].noise.kind"),
         ["too many signals"] = (d => { var signals = d["signals"]!.AsArray(); for (int i = 0; signals.Count <= DesignLoader.MaximumSignals; i++) { var copy = signals[1]!.DeepClone(); copy["tag"] = $"Extra.Tag{i}.Value"; signals.Add(copy); } }, "design.invalid_count", "$.signals"),
         ["quality bad limits"] = (d => d["quality"]![0]!["parameters"]![0]!["low"] = 0.3, "design.quality.invalid_limits", "$.quality[0].parameters[0]"),
         ["quality unknown hold table"] = (d => d["quality"]![0]!["onFail"]!["holdTable"] = "holds", "design.quality.unknown_table", "$.quality[0].onFail.holdTable"),

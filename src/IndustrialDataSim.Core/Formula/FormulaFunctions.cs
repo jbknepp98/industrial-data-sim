@@ -341,6 +341,7 @@ internal static partial class FormulaFunctions
     {
         var initial = binder.Bind(call.Arguments[1]);
         int column = call.Column;
+        binder.UsesState = true;
         if (call.Arguments[0] is CallSyntax { Target: null, Name: "signal" } signalCall)
         {
             var last = binder.SignalReference(signalCall, previous: true);
@@ -359,6 +360,7 @@ internal static partial class FormulaFunctions
     {
         var x = Number(binder, binder.Bind(call.Arguments[0]), "sumLast");
         int column = call.Column;
+        binder.UsesState = true;
         double? seconds = call.Arguments[1] switch
         {
             DurationSyntax duration => duration.Seconds,

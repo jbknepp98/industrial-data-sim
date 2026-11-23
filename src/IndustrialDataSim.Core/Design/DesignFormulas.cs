@@ -56,9 +56,10 @@ internal static class DesignFormulas
             SelfAsset = asset
         };
 
-        // Identities (the key of random draws and formula state) are built from ids where
-        // the owner has one, so adding an asset, failure mode or plan before another one
-        // never changes the other's draws. Other fields use their JSON path.
+        // Identities (the key of random draws and formula state) are built from ids
+        // (asset:, operation:, demand:, failure:, preventive:, rule:, signal:, quality:,
+        // kpi:), so adding an asset, failure mode, rule or check before another one never
+        // changes the other's draws.
         foreach (var asset in design.Assets)
             for (int i = 0; i < asset.Transitions.Count; i++)
             {
@@ -129,9 +130,10 @@ internal static class DesignFormulas
             var eventScope = EventScope(design, catalog, rule.On, "a rule");
             var scope = eventScope with { RowTable = rule.Table, Allowed = eventScope.Allowed | FormulaReferences.Row | FormulaReferences.Ids };
             var table = catalog.Tables[rule.Table];
-            Add(rule.Key, scope, ColumnExpectation(table, table.Key) with { Description = "the rule's key" });
-            foreach (var (column, formula) in rule.Set) Add(formula, scope, ColumnExpectation(table, column));
-            if (rule.When is { } when) Add(when, scope, FormulaExpectation.Condition("a rule condition (when)"));
+            string identity = "rule:" + rule.Id;
+            Add(rule.Key, scope, ColumnExpectation(table, table.Key) with { Description = "the rule's key" }, identity + ".key");
+            foreach (var (column, formula) in rule.Set) Add(formula, scope, ColumnExpectation(table, column), $"{identity}.set.{column}");
+            if (rule.When is { } when) Add(when, scope, FormulaExpectation.Condition("a rule condition (when)"), identity + ".when");
         }
 
         foreach (var signal in design.Signals)
@@ -143,13 +145,14 @@ internal static class DesignFormulas
         foreach (var check in design.Quality)
         {
             var scope = EventScope(design, catalog, check.On, "a quality check");
+            string identity = "quality:" + check.Id;
             foreach (var parameter in check.Parameters)
-                Add(parameter.Value, scope, FormulaExpectation.NumberIn(parameter.Unit, "a quality result"));
-            if (check.OnFail is { } fail) Add(fail.Release, scope, FormulaExpectation.DurationOf("a hold release time"));
+                Add(parameter.Value, scope, FormulaExpectation.NumberIn(parameter.Unit, "a quality result"), $"{identity}.parameters.{parameter.Name}");
+            if (check.OnFail is { } fail) Add(fail.Release, scope, FormulaExpectation.DurationOf("a hold release time"), identity + ".onFail.release");
         }
 
         var kpiScope = new FormulaScope(catalog, "a KPI") { Allowed = FormulaReferences.Kpi | FormulaReferences.SignalHistory };
-        foreach (var kpi in design.Kpis) Add(kpi.Formula, kpiScope, FormulaExpectation.NumberIn(kpi.Unit, "the KPI"));
+        foreach (var kpi in design.Kpis) Add(kpi.Formula, kpiScope, FormulaExpectation.NumberIn(kpi.Unit, "the KPI"), "kpi:" + kpi.Id);
 
         var order = CheckSignalCycles(design, compiled, errors);
         return new DesignFormulaSet(compiled, order);

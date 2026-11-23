@@ -1,0 +1,2171 @@
+{
+  "kind": "plant-design",
+  "schemaVersion": 1,
+  "simulation": "RiverbendBio",
+  "seed": 3172026,
+  "backfill": "30d",
+  "site": {
+    "name": "Riverbend Biologics, Suite 2 (mAb drug substance)",
+    "industry": "biologics",
+    "description": "A single-use monoclonal antibody drug substance suite: a seed train (vial thaw, shake flasks, 50 L rocker, 500 L N-1) feeds a 2000 L fed-batch production bioreactor (14-day culture with a temperature shift on day 5); each harvest is clarified on a disc-stack centrifuge, captured on a Protein A column and concentrated and buffer-exchanged on a UF/DF skid. About two batches a month. Quality-heavy: batch records, process steps, LIMS samples, deviations, material lots and CAPA.",
+    "timeZone": "America/Chicago"
+  },
+  "units": [
+    {
+      "id": "SLPM",
+      "name": "standard liters per minute",
+      "dimension": "flow"
+    }
+  ],
+  "materials": [
+    {
+      "id": "basal_medium",
+      "name": "Chemically defined basal medium",
+      "unit": "L"
+    },
+    {
+      "id": "feed_medium",
+      "name": "Concentrated feed medium",
+      "unit": "L"
+    },
+    {
+      "id": "seed_culture",
+      "name": "N-1 seed culture",
+      "unit": "L"
+    },
+    {
+      "id": "harvest",
+      "name": "Harvested cell culture fluid",
+      "unit": "L"
+    },
+    {
+      "id": "clarified_harvest",
+      "name": "Clarified harvest",
+      "unit": "L"
+    },
+    {
+      "id": "proa_eluate",
+      "name": "Protein A eluate (product mass)",
+      "unit": "kg"
+    },
+    {
+      "id": "drug_substance",
+      "name": "Formulated drug substance (product mass)",
+      "unit": "kg"
+    }
+  ],
+  "areas": [
+    {
+      "id": "upstream",
+      "name": "Upstream (cell culture)",
+      "process": "batch"
+    },
+    {
+      "id": "downstream",
+      "name": "Downstream (purification)",
+      "process": "batch"
+    }
+  ],
+  "assets": [
+    {
+      "id": "SEED1",
+      "area": "upstream",
+      "name": "Seed train (shake flasks, 50 L rocker, 500 L N-1 bioreactor)",
+      "type": "seed_train",
+      "attributes": {
+        "n1WorkingVolumeL": 450,
+        "cellLine": "CHO-K1 GS"
+      },
+      "states": [
+        {
+          "id": "expanding",
+          "category": "running"
+        },
+        {
+          "id": "idle",
+          "category": "idle"
+        },
+        {
+          "id": "holding",
+          "category": "blocked"
+        },
+        {
+          "id": "down",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "idle",
+      "transitions": [
+        {
+          "from": "expanding",
+          "to": "idle",
+          "when": "op.done"
+        },
+        {
+          "from": "idle",
+          "to": "expanding",
+          "after": "normal(4d, 4h)",
+          "when": "asset('BR2000').state == 'culture'"
+        },
+        {
+          "from": "expanding",
+          "to": "down",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "down",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "expanding",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "10m"
+    },
+    {
+      "id": "BR2000",
+      "area": "upstream",
+      "name": "2000 L single-use production bioreactor",
+      "type": "single_use_bioreactor",
+      "attributes": {
+        "workingVolumeL": 2000,
+        "doSetpointPct": 40,
+        "phSetpoint": 7.05
+      },
+      "states": [
+        {
+          "id": "culture",
+          "category": "running"
+        },
+        {
+          "id": "turnaround",
+          "category": "setup"
+        },
+        {
+          "id": "awaiting_seed",
+          "category": "starved"
+        },
+        {
+          "id": "down",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "turnaround",
+      "transitions": [
+        {
+          "from": "culture",
+          "to": "turnaround",
+          "when": "op.done"
+        },
+        {
+          "from": "awaiting_seed",
+          "to": "turnaround",
+          "after": "1m"
+        },
+        {
+          "from": "turnaround",
+          "to": "culture",
+          "after": "normal(36h, 4h)",
+          "when": "buffer('seed_transfer').level >= 400"
+        },
+        {
+          "from": "culture",
+          "to": "down",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "down",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "culture",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "10m"
+    },
+    {
+      "id": "CEN1",
+      "area": "downstream",
+      "name": "Harvest disc-stack centrifuge with depth filtration",
+      "type": "disc_stack_centrifuge",
+      "attributes": {
+        "maxFeedLpm": 12
+      },
+      "states": [
+        {
+          "id": "clarifying",
+          "category": "running"
+        },
+        {
+          "id": "awaiting_harvest",
+          "category": "starved"
+        },
+        {
+          "id": "holding",
+          "category": "blocked"
+        },
+        {
+          "id": "down",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "clarifying",
+      "transitions": [
+        {
+          "from": "clarifying",
+          "to": "down",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "down",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "clarifying",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CHROM1",
+      "area": "downstream",
+      "name": "Protein A chromatography skid (80 L column)",
+      "type": "chromatography_skid",
+      "attributes": {
+        "columnVolumeL": 80,
+        "dynamicCapacityGL": 40
+      },
+      "states": [
+        {
+          "id": "purifying",
+          "category": "running"
+        },
+        {
+          "id": "awaiting_load",
+          "category": "starved"
+        },
+        {
+          "id": "holding",
+          "category": "blocked"
+        },
+        {
+          "id": "down",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "purifying",
+      "transitions": [
+        {
+          "from": "purifying",
+          "to": "down",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "down",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "purifying",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "UFDF1",
+      "area": "downstream",
+      "name": "UF/DF tangential flow filtration skid (30 kDa, 20 m2)",
+      "type": "tff_skid",
+      "attributes": {
+        "membraneAreaM2": 20,
+        "targetConcentrationGL": 50
+      },
+      "states": [
+        {
+          "id": "filtering",
+          "category": "running"
+        },
+        {
+          "id": "awaiting_eluate",
+          "category": "starved"
+        },
+        {
+          "id": "down",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "filtering",
+      "transitions": [
+        {
+          "from": "filtering",
+          "to": "down",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "down",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "filtering",
+          "when": "workOrder.completed"
+        }
+      ]
+    }
+  ],
+  "buffers": [
+    {
+      "id": "seed_transfer",
+      "material": "seed_culture",
+      "capacity": 500,
+      "initial": 450,
+      "from": [
+        "SEED1"
+      ],
+      "to": [
+        "BR2000"
+      ]
+    },
+    {
+      "id": "harvest_tank",
+      "material": "harvest",
+      "capacity": 2200,
+      "initial": 0,
+      "from": [
+        "BR2000"
+      ],
+      "to": [
+        "CEN1"
+      ]
+    },
+    {
+      "id": "clarified_tank",
+      "material": "clarified_harvest",
+      "capacity": 2500,
+      "initial": 0,
+      "from": [
+        "CEN1"
+      ],
+      "to": [
+        "CHROM1"
+      ]
+    },
+    {
+      "id": "eluate_tote",
+      "material": "proa_eluate",
+      "capacity": 20,
+      "initial": 0,
+      "from": [
+        "CHROM1"
+      ],
+      "to": [
+        "UFDF1"
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "id": "seed_expansion",
+      "asset": "SEED1",
+      "mode": "batch",
+      "runsIn": [
+        "expanding"
+      ],
+      "consumes": [
+        {
+          "material": "basal_medium",
+          "quantity": "normal(470, 5)"
+        }
+      ],
+      "produces": [
+        {
+          "material": "seed_culture",
+          "buffer": "seed_transfer",
+          "quantity": "normal(450, 4)"
+        }
+      ],
+      "duration": "normal(11d, 6h)",
+      "phases": [
+        {
+          "id": "vial_thaw",
+          "name": "Working cell bank vial thaw",
+          "duration": "1d"
+        },
+        {
+          "id": "shake_flask",
+          "name": "Shake flask expansion (N-4 to N-3)",
+          "duration": "4d"
+        },
+        {
+          "id": "rocker",
+          "name": "50 L rocker bag (N-2)",
+          "duration": "3d"
+        },
+        {
+          "id": "n_minus_1",
+          "name": "500 L N-1 bioreactor",
+          "duration": "3d"
+        }
+      ],
+      "lotPrefix": "SD-"
+    },
+    {
+      "id": "production",
+      "asset": "BR2000",
+      "mode": "batch",
+      "runsIn": [
+        "culture"
+      ],
+      "consumes": [
+        {
+          "material": "seed_culture",
+          "buffer": "seed_transfer",
+          "quantity": "buffer('seed_transfer').nextLot"
+        },
+        {
+          "material": "basal_medium",
+          "quantity": "normal(1250, 10)"
+        },
+        {
+          "material": "feed_medium",
+          "quantity": "normal(320, 15)"
+        }
+      ],
+      "produces": [
+        {
+          "material": "harvest",
+          "buffer": "harvest_tank",
+          "quantity": "(op.consumed('seed_culture') + op.consumed('basal_medium') + op.consumed('feed_medium')) * 0.955"
+        }
+      ],
+      "duration": "normal(14d, 4h)",
+      "phases": [
+        {
+          "id": "inoculation",
+          "name": "Inoculation and stabilization",
+          "duration": "4h"
+        },
+        {
+          "id": "growth",
+          "name": "Exponential growth (36.5 degC)",
+          "duration": "5d"
+        },
+        {
+          "id": "production",
+          "name": "Fed-batch production (33 degC after temperature shift)",
+          "duration": "8d12h"
+        },
+        {
+          "id": "harvest_prep",
+          "name": "Chill and harvest preparation",
+          "duration": "8h"
+        }
+      ],
+      "lotPrefix": "B26-"
+    },
+    {
+      "id": "clarification",
+      "asset": "CEN1",
+      "mode": "batch",
+      "runsIn": [
+        "clarifying"
+      ],
+      "consumes": [
+        {
+          "material": "harvest",
+          "buffer": "harvest_tank",
+          "quantity": "buffer('harvest_tank').nextLot"
+        }
+      ],
+      "produces": [
+        {
+          "material": "clarified_harvest",
+          "buffer": "clarified_tank",
+          "quantity": "op.consumed('harvest') * 0.94"
+        }
+      ],
+      "duration": "op.consumed('harvest') / 6 [L/min] + 1h",
+      "phases": [
+        {
+          "id": "flush",
+          "name": "Equipment flush and sanitization",
+          "duration": "45m"
+        },
+        {
+          "id": "centrifugation",
+          "name": "Disc-stack centrifugation",
+          "duration": "4h"
+        },
+        {
+          "id": "depth_filtration",
+          "name": "Depth and 0.2 um filtration",
+          "duration": "1h30m"
+        }
+      ]
+    },
+    {
+      "id": "protein_a",
+      "asset": "CHROM1",
+      "mode": "batch",
+      "runsIn": [
+        "purifying"
+      ],
+      "consumes": [
+        {
+          "material": "clarified_harvest",
+          "buffer": "clarified_tank",
+          "quantity": "buffer('clarified_tank').nextLot"
+        }
+      ],
+      "produces": [
+        {
+          "material": "proa_eluate",
+          "buffer": "eluate_tote",
+          "quantity": "op.consumed('clarified_harvest') * latest('batch_records', 'final_titer_g_l', 4.5) * 0.92 * 0.001 [kg/g]"
+        }
+      ],
+      "duration": "normal(15h, 1h)",
+      "phases": [
+        {
+          "id": "equilibrate",
+          "name": "Equilibration",
+          "duration": "40m"
+        },
+        {
+          "id": "load",
+          "name": "Load (three cycles)",
+          "duration": "9h"
+        },
+        {
+          "id": "wash",
+          "name": "Wash",
+          "duration": "2h"
+        },
+        {
+          "id": "elute",
+          "name": "Low-pH elution",
+          "duration": "1h30m"
+        },
+        {
+          "id": "strip_regen",
+          "name": "Strip, CIP and regeneration",
+          "duration": "1h50m"
+        }
+      ]
+    },
+    {
+      "id": "ufdf",
+      "asset": "UFDF1",
+      "mode": "batch",
+      "runsIn": [
+        "filtering"
+      ],
+      "consumes": [
+        {
+          "material": "proa_eluate",
+          "buffer": "eluate_tote",
+          "quantity": "buffer('eluate_tote').nextLot"
+        }
+      ],
+      "produces": [
+        {
+          "material": "drug_substance",
+          "quantity": "op.consumed('proa_eluate') * 0.96"
+        }
+      ],
+      "duration": "normal(11h, 45m)",
+      "phases": [
+        {
+          "id": "concentrate_1",
+          "name": "Concentration to 25 g/L",
+          "duration": "2h"
+        },
+        {
+          "id": "diafilter",
+          "name": "Diafiltration (8 diavolumes)",
+          "duration": "6h"
+        },
+        {
+          "id": "concentrate_2",
+          "name": "Final concentration to 50 g/L",
+          "duration": "1h30m"
+        },
+        {
+          "id": "recovery",
+          "name": "Recovery and formulation",
+          "duration": "1h30m"
+        }
+      ],
+      "lotPrefix": "DS-"
+    }
+  ],
+  "demand": [
+    {
+      "id": "medium_receipts",
+      "kind": "calendar",
+      "table": "material_lots",
+      "every": "6d",
+      "quantity": 1,
+      "fields": {
+        "material_lot_id": "id('ML')",
+        "material": "'Chemically defined basal medium (powder)'",
+        "supplier": "'Meridian Life Sciences'",
+        "supplier_lot": "format('ML-{0:000000}', round(uniform(100000, 999999)))",
+        "received_utc": "time.now",
+        "expiry_utc": "time.now + uniform(180d, 360d)",
+        "quantity": "round(uniform(800, 1600), -1)",
+        "unit": "'kg'",
+        "status": "'released'"
+      }
+    }
+  ],
+  "people": {
+    "shifts": [
+      {
+        "id": "day",
+        "name": "Day crew",
+        "startHour": 11,
+        "hours": 12
+      },
+      {
+        "id": "night",
+        "name": "Night crew",
+        "startHour": 23,
+        "hours": 12
+      }
+    ],
+    "roles": [
+      {
+        "id": "usp_associate",
+        "name": "Upstream manufacturing associate"
+      },
+      {
+        "id": "dsp_associate",
+        "name": "Downstream manufacturing associate"
+      },
+      {
+        "id": "maint_tech",
+        "name": "Maintenance technician"
+      },
+      {
+        "id": "metrology_tech",
+        "name": "Metrology technician"
+      },
+      {
+        "id": "automation_eng",
+        "name": "Automation engineer"
+      },
+      {
+        "id": "qa_specialist",
+        "name": "QA specialist"
+      }
+    ],
+    "skills": [
+      {
+        "id": "mechanical",
+        "name": "Mechanical (drives, pumps, seals)"
+      },
+      {
+        "id": "metrology",
+        "name": "Calibration and instruments"
+      },
+      {
+        "id": "automation",
+        "name": "DeltaV automation and controllers"
+      }
+    ],
+    "people": [
+      {
+        "id": "rflores",
+        "name": "Rosa Flores",
+        "role": "usp_associate",
+        "shift": "day",
+        "skills": []
+      },
+      {
+        "id": "bchen",
+        "name": "Brian Chen",
+        "role": "usp_associate",
+        "shift": "night",
+        "skills": []
+      },
+      {
+        "id": "nadeyemi",
+        "name": "Ngozi Adeyemi",
+        "role": "dsp_associate",
+        "shift": "day",
+        "skills": []
+      },
+      {
+        "id": "mkowalski",
+        "name": "Marek Kowalski",
+        "role": "dsp_associate",
+        "shift": "night",
+        "skills": []
+      },
+      {
+        "id": "jdiaz",
+        "name": "Jorge Diaz",
+        "role": "maint_tech",
+        "shift": "day",
+        "skills": [
+          "mechanical"
+        ]
+      },
+      {
+        "id": "eward",
+        "name": "Emma Ward",
+        "role": "maint_tech",
+        "shift": "night",
+        "skills": [
+          "mechanical",
+          "metrology"
+        ]
+      },
+      {
+        "id": "sito",
+        "name": "Sota Ito",
+        "role": "metrology_tech",
+        "shift": "day",
+        "skills": [
+          "metrology"
+        ]
+      },
+      {
+        "id": "lmartin",
+        "name": "Leila Martin",
+        "role": "automation_eng",
+        "shift": "day",
+        "skills": [
+          "automation"
+        ]
+      },
+      {
+        "id": "kpatel",
+        "name": "Kiran Patel",
+        "role": "automation_eng",
+        "shift": "night",
+        "skills": [
+          "automation",
+          "metrology"
+        ]
+      },
+      {
+        "id": "hmoore",
+        "name": "Hannah Moore",
+        "role": "qa_specialist",
+        "shift": "day",
+        "skills": []
+      }
+    ]
+  },
+  "maintenance": {
+    "preventive": [
+      {
+        "id": "cen_pm",
+        "asset": "CEN1",
+        "name": "Centrifuge monthly PM (seals, bowl inspection)",
+        "every": "30d",
+        "startHour": 13,
+        "duration": "normal(5h, 30m)",
+        "skill": "mechanical",
+        "state": "repair"
+      },
+      {
+        "id": "chrom_calibration",
+        "asset": "CHROM1",
+        "name": "Chromatography skid UV, pH and conductivity calibration",
+        "every": "14d",
+        "startHour": 14,
+        "duration": "normal(3h, 20m)",
+        "skill": "metrology",
+        "state": "repair"
+      },
+      {
+        "id": "ufdf_integrity",
+        "asset": "UFDF1",
+        "name": "UF/DF membrane integrity test and transmitter check",
+        "every": "14d",
+        "startHour": 15,
+        "duration": "normal(2h, 15m)",
+        "skill": "metrology",
+        "state": "repair"
+      }
+    ]
+  },
+  "failures": [
+    {
+      "id": "br_agitator_drive",
+      "asset": "BR2000",
+      "name": "BR2000 agitator drive fault",
+      "mtbf": 1400,
+      "mttr": "normal(2h, 30m)",
+      "skill": "mechanical",
+      "detection": 1,
+      "category": "unplanned"
+    },
+    {
+      "id": "br_do_controller",
+      "asset": "BR2000",
+      "name": "BR2000 DO controller (mass flow controller) fault",
+      "mtbf": 1800,
+      "mttr": "normal(70m, 15m)",
+      "skill": "automation",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "seed_rocker_heater",
+      "asset": "SEED1",
+      "name": "Seed train rocker heater fault",
+      "mtbf": 1600,
+      "mttr": "normal(90m, 20m)",
+      "skill": "mechanical",
+      "detection": 5,
+      "category": "unplanned"
+    },
+    {
+      "id": "cen_seal_leak",
+      "asset": "CEN1",
+      "name": "Centrifuge bowl seal leak",
+      "mtbf": 70,
+      "mttr": "normal(3h, 40m)",
+      "skill": "mechanical",
+      "detection": 3,
+      "category": "unplanned"
+    },
+    {
+      "id": "chrom_pump",
+      "asset": "CHROM1",
+      "name": "Chromatography skid pump head failure",
+      "mtbf": 120,
+      "mttr": "normal(2h, 30m)",
+      "skill": "mechanical",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "ufdf_tmp_sensor",
+      "asset": "UFDF1",
+      "name": "UF/DF transmembrane pressure transmitter failure",
+      "mtbf": 150,
+      "mttr": "normal(60m, 15m)",
+      "skill": "metrology",
+      "detection": 2,
+      "category": "unplanned"
+    }
+  ],
+  "tables": {
+    "core": {
+      "rename": {
+        "lots": "Batch Lots",
+        "work_orders": "Equipment Work Orders"
+      }
+    },
+    "domain": [
+      {
+        "name": "batch_records",
+        "description": "Electronic batch record header, one per production bioreactor batch",
+        "key": "batch_id",
+        "columns": [
+          {
+            "name": "batch_id",
+            "type": "text",
+            "description": "Batch number (lot id)"
+          },
+          {
+            "name": "product",
+            "type": "text",
+            "description": "Product"
+          },
+          {
+            "name": "seed_lot",
+            "type": "text",
+            "description": "N-1 seed lot"
+          },
+          {
+            "name": "media_lot",
+            "type": "text",
+            "description": "Basal medium lot used"
+          },
+          {
+            "name": "started_utc",
+            "type": "timestamp",
+            "description": "Inoculation"
+          },
+          {
+            "name": "harvested_utc",
+            "type": "timestamp",
+            "description": "Harvest"
+          },
+          {
+            "name": "culture_days",
+            "type": "number",
+            "unit": "d",
+            "description": "Culture duration"
+          },
+          {
+            "name": "peak_vcd",
+            "type": "number",
+            "unit": "1e6 cells/mL",
+            "description": "Peak viable cell density"
+          },
+          {
+            "name": "final_viability_pct",
+            "type": "number",
+            "unit": "%",
+            "description": "Viability at harvest"
+          },
+          {
+            "name": "final_titer_g_l",
+            "type": "number",
+            "unit": "g/L",
+            "description": "Titer at harvest"
+          },
+          {
+            "name": "harvest_volume_l",
+            "type": "number",
+            "unit": "L",
+            "description": "Harvest volume"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "in_progress, harvested, released or rejected"
+          }
+        ]
+      },
+      {
+        "name": "process_steps",
+        "description": "Executed unit operations of each batch (from the MES)",
+        "key": "step_id",
+        "columns": [
+          {
+            "name": "step_id",
+            "type": "text",
+            "description": "Operation and lot"
+          },
+          {
+            "name": "batch_id",
+            "type": "text",
+            "description": "Batch number"
+          },
+          {
+            "name": "operation",
+            "type": "text",
+            "description": "Unit operation"
+          },
+          {
+            "name": "equipment_id",
+            "type": "text",
+            "description": "Equipment"
+          },
+          {
+            "name": "started_utc",
+            "type": "timestamp",
+            "description": "Started"
+          },
+          {
+            "name": "completed_utc",
+            "type": "timestamp",
+            "description": "Completed"
+          },
+          {
+            "name": "duration_h",
+            "type": "number",
+            "unit": "h",
+            "description": "Duration"
+          },
+          {
+            "name": "input_qty",
+            "type": "number",
+            "description": "Input quantity"
+          },
+          {
+            "name": "output_qty",
+            "type": "number",
+            "description": "Output quantity"
+          },
+          {
+            "name": "output_unit",
+            "type": "text",
+            "description": "Unit of the output"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "complete"
+          }
+        ]
+      },
+      {
+        "name": "deviations",
+        "description": "Deviations: holds opened by failed results, and events raised by QA",
+        "key": "deviation_id",
+        "columns": [
+          {
+            "name": "deviation_id",
+            "type": "text",
+            "description": "Deviation number"
+          },
+          {
+            "name": "batch_id",
+            "type": "text",
+            "description": "Batch or lot affected"
+          },
+          {
+            "name": "check_id",
+            "type": "text",
+            "description": "Release test that failed (when from a result)"
+          },
+          {
+            "name": "parameter",
+            "type": "text",
+            "description": "Parameter"
+          },
+          {
+            "name": "description",
+            "type": "text",
+            "description": "What happened"
+          },
+          {
+            "name": "classification",
+            "type": "text",
+            "description": "minor, major or critical"
+          },
+          {
+            "name": "opened_utc",
+            "type": "timestamp",
+            "description": "Opened"
+          },
+          {
+            "name": "closed_utc",
+            "type": "timestamp",
+            "description": "Closed"
+          },
+          {
+            "name": "disposition",
+            "type": "text",
+            "description": "Outcome"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "on_hold, open, released or closed"
+          }
+        ]
+      },
+      {
+        "name": "samples",
+        "description": "In-process and release samples with their results (LIMS)",
+        "key": "sample_id",
+        "columns": [
+          {
+            "name": "sample_id",
+            "type": "text",
+            "description": "Sample id"
+          },
+          {
+            "name": "batch_id",
+            "type": "text",
+            "description": "Batch or lot"
+          },
+          {
+            "name": "sample_point",
+            "type": "text",
+            "description": "Where it was taken"
+          },
+          {
+            "name": "culture_day",
+            "type": "number",
+            "unit": "d",
+            "description": "Culture day"
+          },
+          {
+            "name": "vcd",
+            "type": "number",
+            "unit": "1e6 cells/mL",
+            "description": "Viable cell density"
+          },
+          {
+            "name": "viability_pct",
+            "type": "number",
+            "unit": "%",
+            "description": "Viability"
+          },
+          {
+            "name": "glucose_g_l",
+            "type": "number",
+            "unit": "g/L",
+            "description": "Glucose"
+          },
+          {
+            "name": "titer_g_l",
+            "type": "number",
+            "unit": "g/L",
+            "description": "Titer"
+          },
+          {
+            "name": "osmolality",
+            "type": "number",
+            "unit": "mOsm/kg",
+            "description": "Osmolality"
+          },
+          {
+            "name": "purity_pct",
+            "type": "number",
+            "unit": "%",
+            "description": "SEC monomer"
+          },
+          {
+            "name": "hcp_ppm",
+            "type": "number",
+            "unit": "ppm",
+            "description": "Host cell protein"
+          },
+          {
+            "name": "result",
+            "type": "text",
+            "description": "pass or fail"
+          },
+          {
+            "name": "sampled_utc",
+            "type": "timestamp",
+            "description": "Sampled"
+          }
+        ]
+      },
+      {
+        "name": "material_lots",
+        "description": "Chemically defined basal medium lots received and released for use (the newest released lot goes into the next batch)",
+        "key": "material_lot_id",
+        "columns": [
+          {
+            "name": "material_lot_id",
+            "type": "text",
+            "description": "Material lot"
+          },
+          {
+            "name": "material",
+            "type": "text",
+            "description": "Material"
+          },
+          {
+            "name": "supplier",
+            "type": "text",
+            "description": "Supplier"
+          },
+          {
+            "name": "supplier_lot",
+            "type": "text",
+            "description": "Supplier's lot number"
+          },
+          {
+            "name": "received_utc",
+            "type": "timestamp",
+            "description": "Received"
+          },
+          {
+            "name": "expiry_utc",
+            "type": "timestamp",
+            "description": "Expiry"
+          },
+          {
+            "name": "quantity",
+            "type": "number",
+            "description": "Quantity received"
+          },
+          {
+            "name": "unit",
+            "type": "text",
+            "description": "Unit"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "quarantine, released or rejected"
+          }
+        ]
+      },
+      {
+        "name": "capa",
+        "description": "Corrective and preventive actions",
+        "key": "capa_id",
+        "columns": [
+          {
+            "name": "capa_id",
+            "type": "text",
+            "description": "CAPA number"
+          },
+          {
+            "name": "source",
+            "type": "text",
+            "description": "Deviation or investigation"
+          },
+          {
+            "name": "title",
+            "type": "text",
+            "description": "Action"
+          },
+          {
+            "name": "owner",
+            "type": "text",
+            "description": "Owner"
+          },
+          {
+            "name": "opened_utc",
+            "type": "timestamp",
+            "description": "Opened"
+          },
+          {
+            "name": "due_utc",
+            "type": "timestamp",
+            "description": "Due"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "open or closed"
+          }
+        ]
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "batch_started",
+      "on": "operation.started:production",
+      "table": "batch_records",
+      "action": "insert",
+      "key": "event.lot",
+      "set": {
+        "product": "'RB-317 (IgG1 monoclonal antibody)'",
+        "seed_lot": "event.inputLot != '' ? event.inputLot : 'pre-campaign seed'",
+        "media_lot": "latest('material_lots', 'material_lot_id', '')",
+        "started_utc": "time.now",
+        "status": "'in_progress'"
+      }
+    },
+    {
+      "id": "batch_harvested",
+      "on": "operation.finished:production",
+      "table": "batch_records",
+      "action": "update",
+      "key": "event.lot",
+      "set": {
+        "harvested_utc": "time.now",
+        "culture_days": "event.duration",
+        "peak_vcd": "normal(20.6, 0.7)",
+        "final_viability_pct": "signal('Suite2.BR2000.ViabilityPct')",
+        "final_titer_g_l": "signal('Suite2.BR2000.TiterGL')",
+        "harvest_volume_l": "event.produced('harvest')",
+        "status": "'harvested'"
+      }
+    },
+    {
+      "id": "step_seed_expansion",
+      "on": "operation.finished:seed_expansion",
+      "table": "process_steps",
+      "action": "insert",
+      "key": "'seed_expansion:' + (event.lot != '' ? event.lot : event.inputLot)",
+      "set": {
+        "batch_id": "event.lot",
+        "operation": "'seed_expansion'",
+        "equipment_id": "event.asset",
+        "started_utc": "time.now - event.duration",
+        "completed_utc": "time.now",
+        "duration_h": "event.duration",
+        "input_qty": "event.consumed('basal_medium')",
+        "output_qty": "event.produced('seed_culture')",
+        "output_unit": "'L'",
+        "status": "'complete'"
+      }
+    },
+    {
+      "id": "step_production",
+      "on": "operation.finished:production",
+      "table": "process_steps",
+      "action": "insert",
+      "key": "'production:' + (event.lot != '' ? event.lot : event.inputLot)",
+      "set": {
+        "batch_id": "event.lot",
+        "operation": "'production'",
+        "equipment_id": "event.asset",
+        "started_utc": "time.now - event.duration",
+        "completed_utc": "time.now",
+        "duration_h": "event.duration",
+        "input_qty": "event.consumed('basal_medium')",
+        "output_qty": "event.produced('harvest')",
+        "output_unit": "'L'",
+        "status": "'complete'"
+      }
+    },
+    {
+      "id": "step_clarification",
+      "on": "operation.finished:clarification",
+      "table": "process_steps",
+      "action": "insert",
+      "key": "'clarification:' + (event.lot != '' ? event.lot : event.inputLot)",
+      "set": {
+        "batch_id": "event.inputLot",
+        "operation": "'clarification'",
+        "equipment_id": "event.asset",
+        "started_utc": "time.now - event.duration",
+        "completed_utc": "time.now",
+        "duration_h": "event.duration",
+        "input_qty": "event.consumed('harvest')",
+        "output_qty": "event.produced('clarified_harvest')",
+        "output_unit": "'L'",
+        "status": "'complete'"
+      }
+    },
+    {
+      "id": "step_protein_a",
+      "on": "operation.finished:protein_a",
+      "table": "process_steps",
+      "action": "insert",
+      "key": "'protein_a:' + (event.lot != '' ? event.lot : event.inputLot)",
+      "set": {
+        "batch_id": "event.inputLot",
+        "operation": "'protein_a'",
+        "equipment_id": "event.asset",
+        "started_utc": "time.now - event.duration",
+        "completed_utc": "time.now",
+        "duration_h": "event.duration",
+        "input_qty": "event.consumed('clarified_harvest')",
+        "output_qty": "event.produced('proa_eluate')",
+        "output_unit": "'kg'",
+        "status": "'complete'"
+      }
+    },
+    {
+      "id": "step_ufdf",
+      "on": "operation.finished:ufdf",
+      "table": "process_steps",
+      "action": "insert",
+      "key": "'ufdf:' + (event.lot != '' ? event.lot : event.inputLot)",
+      "set": {
+        "batch_id": "event.inputLot",
+        "operation": "'ufdf'",
+        "equipment_id": "event.asset",
+        "started_utc": "time.now - event.duration",
+        "completed_utc": "time.now",
+        "duration_h": "event.duration",
+        "input_qty": "event.consumed('proa_eluate')",
+        "output_qty": "event.produced('drug_substance')",
+        "output_unit": "'kg'",
+        "status": "'complete'"
+      }
+    },
+    {
+      "id": "daily_sample",
+      "on": "timer:1d",
+      "table": "samples",
+      "action": "insert",
+      "key": "id('SMP')",
+      "when": "asset('BR2000').state == 'culture'",
+      "set": {
+        "batch_id": "signal('Suite2.BR2000.BatchID')",
+        "sample_point": "'BR2000 daily in-process'",
+        "culture_day": "signal('Suite2.BR2000.CultureDay')",
+        "vcd": "signal('Suite2.BR2000.VCD') * normal(1, 0.03)",
+        "viability_pct": "signal('Suite2.BR2000.ViabilityPct') + normal(0, 0.4)",
+        "glucose_g_l": "signal('Suite2.BR2000.GlucoseGL') + normal(0, 0.08)",
+        "titer_g_l": "signal('Suite2.BR2000.TiterGL') * normal(1, 0.025)",
+        "osmolality": "normal(330, 10)",
+        "result": "'pass'",
+        "sampled_utc": "time.now"
+      }
+    },
+    {
+      "id": "release_sample",
+      "on": "quality.result:ds_release",
+      "table": "samples",
+      "action": "insert",
+      "key": "id('SMP')",
+      "set": {
+        "batch_id": "event.lot",
+        "sample_point": "'Drug substance release'",
+        "purity_pct": "event.result('sec_monomer')",
+        "hcp_ppm": "event.result('hcp')",
+        "result": "event.passed ? 'pass' : 'fail'",
+        "sampled_utc": "time.now"
+      }
+    },
+    {
+      "id": "harvest_sample",
+      "on": "quality.result:harvest_bioburden",
+      "table": "samples",
+      "action": "insert",
+      "key": "id('SMP')",
+      "set": {
+        "batch_id": "event.lot",
+        "sample_point": "'Harvest (pre-clarification)'",
+        "titer_g_l": "signal('Suite2.BR2000.TiterGL') else 0",
+        "result": "event.passed ? 'pass' : 'fail'",
+        "sampled_utc": "time.now"
+      }
+    },
+    {
+      "id": "em_sample",
+      "on": "quality.result:em_grade_c",
+      "table": "samples",
+      "action": "insert",
+      "key": "id('SMP')",
+      "set": {
+        "batch_id": "signal('Suite2.BR2000.BatchID') else ''",
+        "sample_point": "'Grade C suite EM (contact plates and active air)'",
+        "result": "event.passed ? 'pass' : 'fail'",
+        "sampled_utc": "time.now"
+      }
+    },
+    {
+      "id": "equipment_deviation",
+      "on": "failure.detected:br_agitator_drive",
+      "table": "deviations",
+      "action": "insert",
+      "key": "id('DEV')",
+      "set": {
+        "batch_id": "signal('Suite2.BR2000.BatchID') else ''",
+        "description": "'Agitator drive fault during culture; agitation stopped until repair'",
+        "classification": "'major'",
+        "opened_utc": "time.now",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "equipment_deviation_do",
+      "on": "failure.detected:br_do_controller",
+      "table": "deviations",
+      "action": "insert",
+      "key": "id('DEV')",
+      "set": {
+        "batch_id": "signal('Suite2.BR2000.BatchID') else ''",
+        "description": "'Oxygen mass flow controller fault; DO control lost until repair'",
+        "classification": "'major'",
+        "opened_utc": "time.now",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "close_equipment_deviations",
+      "on": "timer:1d",
+      "table": "deviations",
+      "action": "update",
+      "key": "row.deviation_id",
+      "when": "row.status == 'open' and time.now > row.opened_utc + 6d",
+      "set": {
+        "status": "'closed'",
+        "closed_utc": "time.now",
+        "disposition": "'no product impact'"
+      }
+    },
+    {
+      "id": "do_probe_deviation",
+      "on": "story:titer_drop.do_drift",
+      "table": "deviations",
+      "action": "insert",
+      "key": "id('DEV')",
+      "set": {
+        "batch_id": "signal('Suite2.BR2000.BatchID') else ''",
+        "description": "'DO probe 1 reading drifts low against probe 2; probe recalibrated in place'",
+        "classification": "'minor'",
+        "opened_utc": "time.now",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "media_lot_received",
+      "on": "story:titer_drop.media_switch",
+      "table": "material_lots",
+      "action": "insert",
+      "key": "id('ML')",
+      "set": {
+        "material": "'Chemically defined basal medium (powder)'",
+        "supplier": "'Northfield Media (alternate supplier)'",
+        "supplier_lot": "'NFM-24-1187'",
+        "received_utc": "time.now - 2d",
+        "expiry_utc": "time.now + 270d",
+        "quantity": 2500,
+        "unit": "'kg'",
+        "status": "'released'"
+      }
+    },
+    {
+      "id": "titer_investigation",
+      "on": "story:titer_drop.investigation",
+      "table": "capa",
+      "action": "insert",
+      "key": "id('CAPA')",
+      "set": {
+        "source": "'Low titer investigation, batch ' + signal('Suite2.BR2000.BatchID')",
+        "title": "'Compare basal medium lots by supplier; add supplier change to raw material change control'",
+        "owner": "'MSAT upstream lead'",
+        "opened_utc": "time.now",
+        "due_utc": "time.now + 30d",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "deviation_capa",
+      "on": "quality.result:ds_release",
+      "table": "capa",
+      "action": "insert",
+      "key": "id('CAPA')",
+      "when": "not event.passed",
+      "set": {
+        "source": "'Release failure ' + event.lot",
+        "title": "'Investigate out-of-specification release result'",
+        "owner": "'QA operations'",
+        "opened_utc": "time.now",
+        "due_utc": "time.now + 30d",
+        "status": "'open'"
+      }
+    }
+  ],
+  "signals": [
+    {
+      "tag": "Suite2.BR2000.State",
+      "asset": "BR2000",
+      "name": "BR2000 state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Suite2.BR2000.BatchID",
+      "asset": "BR2000",
+      "name": "BR2000 batch id",
+      "type": "text",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? op.lot : ''"
+    },
+    {
+      "tag": "Suite2.BR2000.Phase",
+      "asset": "BR2000",
+      "name": "BR2000 batch phase",
+      "type": "text",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? op.phase : ''"
+    },
+    {
+      "tag": "Suite2.BR2000.CultureDay",
+      "asset": "BR2000",
+      "name": "BR2000 culture day",
+      "unit": "d",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.operation == 'production' and not op.done ? op.elapsed : 0",
+      "range": [
+        0,
+        20
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.VCD",
+      "asset": "BR2000",
+      "name": "BR2000 viable cell density (at-line)",
+      "unit": "1e6 cells/mL",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.operation == 'production' and not op.done ? 21 / (1 + 41 * exp(-0.85 * op.elapsed / 1d)) * (op.elapsed > 9d ? exp(-0.07 * (op.elapsed - 9d) / 1d) : 1) * (1 + noise(0.015)) : 0",
+      "range": [
+        0,
+        40
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.ViabilityPct",
+      "asset": "BR2000",
+      "name": "BR2000 viability (at-line)",
+      "unit": "%",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.operation == 'production' and not op.done ? 98.2 - (op.elapsed > 8d ? 1.9 * (op.elapsed - 8d) / 1d : 0) + noise(0.3) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.TempC",
+      "asset": "BR2000",
+      "name": "BR2000 culture temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? (op.elapsed < 5d ? 36.5 : 33.0) + noise(0.04) : self.state == 'turnaround' ? 22 + noise(0.3) : 21 + noise(0.2)",
+      "range": [
+        0,
+        45
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.PH",
+      "asset": "BR2000",
+      "name": "BR2000 culture pH",
+      "unit": "pH",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? 7.05 - 0.12 * smoothstep(3, 12, op.elapsed / 1d) + noise(0.008) : 0",
+      "range": [
+        0,
+        8
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.DOPct",
+      "asset": "BR2000",
+      "name": "BR2000 dissolved oxygen (probe 1)",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? 40 + noise(0.8) : 0",
+      "range": [
+        0,
+        110
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.DO2Pct",
+      "asset": "BR2000",
+      "name": "BR2000 dissolved oxygen (probe 2, redundant)",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? 40 + noise(0.8) : 0",
+      "range": [
+        0,
+        110
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.O2SpargeSlpm",
+      "asset": "BR2000",
+      "name": "BR2000 oxygen sparge flow",
+      "unit": "SLPM",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? clamp(0.9 * signal('Suite2.BR2000.VCD') / 1 [1e6 cells/mL] + noise(0.2), 0.5, 30) : 0",
+      "range": [
+        0,
+        40
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.AgitationRpm",
+      "asset": "BR2000",
+      "name": "BR2000 agitation speed",
+      "unit": "rpm",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done and op.active ? 105 + noise(0.5) : 0",
+      "range": [
+        0,
+        200
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.GlucoseGL",
+      "asset": "BR2000",
+      "name": "BR2000 glucose (at-line)",
+      "unit": "g/L",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.operation == 'production' and not op.done ? max(0.6, 6.2 - (0.7 + 2.9 * smoothstep(1, 7, op.elapsed / 1d)) * 1 [g/L] * (op.elapsed % 1d) / 1d) + noise(0.05) : 0",
+      "range": [
+        0,
+        12
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.LactateGL",
+      "asset": "BR2000",
+      "name": "BR2000 lactate (at-line)",
+      "unit": "g/L",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.operation == 'production' and not op.done ? (op.elapsed < 4d ? 0.2 + 0.55 [g/L] * op.elapsed / 1d : max(0.4, 2.4 - 0.35 [g/L] * (op.elapsed - 4d) / 1d)) + noise(0.04) : 0",
+      "range": [
+        0,
+        6
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.TiterGL",
+      "asset": "BR2000",
+      "name": "BR2000 product titer (at-line Protein A HPLC)",
+      "unit": "g/L",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.operation == 'production' and not op.done ? 5.4 * smoothstep(2, 14, op.elapsed / 1d) * (lookup('material_lots', lookup('batch_records', op.lot, 'media_lot', ''), 'supplier', '') == 'Northfield Media (alternate supplier)' ? 0.74 : 1) * (1 + noise(0.02)) : 0",
+      "range": [
+        0,
+        12
+      ]
+    },
+    {
+      "tag": "Suite2.BR2000.WeightKg",
+      "asset": "BR2000",
+      "name": "BR2000 vessel weight (load cells)",
+      "unit": "kg",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'production' and not op.done ? 1720 + 340 [kg] * min(1, op.elapsed / 1d / 12) + noise(2) : 0",
+      "range": [
+        0,
+        2300
+      ]
+    },
+    {
+      "tag": "Suite2.SEED1.State",
+      "asset": "SEED1",
+      "name": "Seed train state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Suite2.SEED1.Phase",
+      "asset": "SEED1",
+      "name": "Seed train step",
+      "type": "text",
+      "sample": "1m",
+      "formula": "op.operation == 'seed_expansion' and not op.done ? op.phase : ''"
+    },
+    {
+      "tag": "Suite2.SEED1.N1VCD",
+      "asset": "SEED1",
+      "name": "N-1 bioreactor viable cell density",
+      "unit": "1e6 cells/mL",
+      "type": "number",
+      "sample": "15m",
+      "formula": "op.phase == 'n_minus_1' ? 0.5 * exp(0.62 * op.phaseElapsed / 1d) * (1 + noise(0.02)) : 0",
+      "range": [
+        0,
+        15
+      ]
+    },
+    {
+      "tag": "Suite2.SEED1.TempC",
+      "asset": "SEED1",
+      "name": "Seed train culture temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.operation == 'seed_expansion' and not op.done ? 36.8 + noise(0.05) : 21 + noise(0.2)",
+      "range": [
+        0,
+        45
+      ]
+    },
+    {
+      "tag": "Suite2.CEN1.State",
+      "asset": "CEN1",
+      "name": "Centrifuge state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Suite2.CEN1.BowlSpeedRpm",
+      "asset": "CEN1",
+      "name": "Centrifuge bowl speed",
+      "unit": "rpm",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.phase == 'centrifugation' ? 9200 + noise(15) : op.phase == 'flush' ? ramp(0, 9200, 20m) : 0",
+      "range": [
+        0,
+        10000
+      ]
+    },
+    {
+      "tag": "Suite2.CEN1.FeedLpm",
+      "asset": "CEN1",
+      "name": "Centrifuge feed flow",
+      "unit": "L/min",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.phase == 'centrifugation' ? 6 + noise(0.05) : op.phase == 'depth_filtration' ? 6.5 + noise(0.1) : 0",
+      "range": [
+        0,
+        15
+      ]
+    },
+    {
+      "tag": "Suite2.CEN1.TurbidityNTU",
+      "asset": "CEN1",
+      "name": "Centrate turbidity",
+      "unit": "NTU",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.phase == 'centrifugation' ? 28 + 22 * op.phaseProgress + noise(1.5) : op.phase == 'depth_filtration' ? 2 + noise(0.2) : 0",
+      "range": [
+        0,
+        200
+      ]
+    },
+    {
+      "tag": "Suite2.CHROM1.State",
+      "asset": "CHROM1",
+      "name": "Protein A skid state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Suite2.CHROM1.UV280mAU",
+      "asset": "CHROM1",
+      "name": "Protein A column outlet UV 280 nm",
+      "unit": "mAU",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.phase == 'load' ? 1450 + noise(12) : op.phase == 'wash' ? 1450 * exp(-6 * op.phaseProgress) + 15 + noise(2) : op.phase == 'elute' ? 15 + 2600 * 4 * op.phaseProgress * (1 - op.phaseProgress) + noise(6) : op.phase == 'strip_regen' ? 40 * exp(-4 * op.phaseProgress) + noise(1) : op.active ? 5 + noise(0.5) : 0",
+      "range": [
+        -20,
+        3000
+      ]
+    },
+    {
+      "tag": "Suite2.CHROM1.ConductivityMsCm",
+      "asset": "CHROM1",
+      "name": "Column outlet conductivity",
+      "unit": "mS/cm",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.phase == 'load' ? 14.5 + noise(0.1) : op.phase == 'wash' ? 18 + noise(0.1) : op.phase == 'elute' ? 2.2 + noise(0.05) : op.phase == 'equilibrate' or op.phase == 'strip_regen' ? 16 + noise(0.1) : 0",
+      "range": [
+        0,
+        120
+      ]
+    },
+    {
+      "tag": "Suite2.CHROM1.PHOutlet",
+      "asset": "CHROM1",
+      "name": "Column outlet pH",
+      "unit": "pH",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.phase == 'elute' ? 3.6 + noise(0.02) : op.phase == 'strip_regen' ? 12.4 + noise(0.05) : op.active ? 7.2 + noise(0.02) : 0",
+      "range": [
+        0,
+        14
+      ]
+    },
+    {
+      "tag": "Suite2.CHROM1.PressureBar",
+      "asset": "CHROM1",
+      "name": "Column inlet pressure",
+      "unit": "bar",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.active ? (op.phase == 'load' ? 1.6 + 0.4 * op.phaseProgress : 1.2) + noise(0.02) : 0",
+      "range": [
+        0,
+        4
+      ]
+    },
+    {
+      "tag": "Suite2.UFDF1.State",
+      "asset": "UFDF1",
+      "name": "UF/DF skid state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Suite2.UFDF1.TMPBar",
+      "asset": "UFDF1",
+      "name": "UF/DF transmembrane pressure",
+      "unit": "bar",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.active ? (op.phase == 'diafilter' ? 1.1 : op.phase == 'concentrate_2' ? 1.2 + 0.5 * op.phaseProgress : 1.0) + noise(0.01) : 0",
+      "range": [
+        0,
+        3
+      ]
+    },
+    {
+      "tag": "Suite2.UFDF1.FluxLMH",
+      "asset": "UFDF1",
+      "name": "UF/DF permeate flux",
+      "unit": "LMH",
+      "type": "number",
+      "sample": "10s",
+      "formula": "op.active and op.phase != 'recovery' ? (op.phase == 'concentrate_2' ? 55 - 30 * op.phaseProgress : 55) + noise(0.8) : 0",
+      "range": [
+        0,
+        120
+      ]
+    },
+    {
+      "tag": "Suite2.UFDF1.RetentateGL",
+      "asset": "UFDF1",
+      "name": "UF/DF retentate concentration (in-line)",
+      "unit": "g/L",
+      "type": "number",
+      "sample": "1m",
+      "formula": "op.phase == 'concentrate_1' ? lerp(8, 25, op.phaseProgress) + noise(0.1) : op.phase == 'diafilter' ? 25 + noise(0.15) : op.phase == 'concentrate_2' ? lerp(25, 52, op.phaseProgress) + noise(0.2) : op.phase == 'recovery' ? 50 + noise(0.2) : 0",
+      "range": [
+        0,
+        80
+      ]
+    },
+    {
+      "tag": "Suite2.Room.DiffPressurePa",
+      "name": "Production suite differential pressure (to corridor)",
+      "unit": "Pa",
+      "type": "number",
+      "sample": "1m",
+      "formula": "15 + noise(0.6)",
+      "range": [
+        0,
+        40
+      ]
+    },
+    {
+      "tag": "Suite2.Room.TempC",
+      "name": "Production suite temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "5m",
+      "formula": "20.5 + 0.6 * cycle(1d, 'sine') + noise(0.1)",
+      "range": [
+        15,
+        26
+      ]
+    },
+    {
+      "tag": "Suite2.Room.HumidityPct",
+      "name": "Production suite relative humidity",
+      "unit": "%",
+      "type": "number",
+      "sample": "5m",
+      "formula": "42 + 3 * cycle(1d, 'sine') + noise(0.5)",
+      "range": [
+        20,
+        70
+      ]
+    }
+  ],
+  "quality": [
+    {
+      "id": "em_grade_c",
+      "name": "Daily environmental monitoring (Grade C contact plates)",
+      "on": "timer:1d",
+      "parameters": [
+        {
+          "name": "contact_cfu",
+          "unit": "CFU/plate",
+          "target": 0,
+          "low": 0,
+          "high": 25,
+          "value": "round(lognormal(4, 6))"
+        },
+        {
+          "name": "air_cfu_m3",
+          "unit": "CFU/m3",
+          "target": 0,
+          "low": 0,
+          "high": 100,
+          "value": "round(lognormal(9, 8))"
+        }
+      ],
+      "onFail": {
+        "holdTable": "deviations",
+        "release": "uniform(2d, 6d)",
+        "disposition": "EM excursion investigated; no product impact"
+      }
+    },
+    {
+      "id": "harvest_bioburden",
+      "name": "Harvest bioburden and mycoplasma screen",
+      "on": "operation.finished:production",
+      "parameters": [
+        {
+          "name": "bioburden",
+          "unit": "CFU/mL",
+          "target": 0,
+          "low": 0,
+          "high": 10,
+          "value": "max(0, round(normal(0.4, 0.8)))"
+        },
+        {
+          "name": "titer",
+          "unit": "g/L",
+          "target": 5,
+          "low": 3.0,
+          "high": 8,
+          "value": "signal('Suite2.BR2000.TiterGL') else 5"
+        }
+      ],
+      "onFail": {
+        "holdTable": "deviations",
+        "release": "uniform(2d, 5d)",
+        "disposition": "batch processed under investigation"
+      }
+    },
+    {
+      "id": "ds_release",
+      "name": "Drug substance release testing",
+      "on": "lot.created:drug_substance",
+      "parameters": [
+        {
+          "name": "sec_monomer",
+          "unit": "%",
+          "target": 99.2,
+          "low": 97.5,
+          "high": 100,
+          "value": "min(99.9, normal(99.1, 0.35))"
+        },
+        {
+          "name": "hcp",
+          "unit": "ppm",
+          "target": 15,
+          "low": 0,
+          "high": 100,
+          "value": "lognormal(18, 7)"
+        },
+        {
+          "name": "endotoxin",
+          "unit": "EU/mg",
+          "target": 0.05,
+          "low": 0,
+          "high": 0.5,
+          "value": "lognormal(0.06, 0.03)"
+        },
+        {
+          "name": "concentration",
+          "unit": "g/L",
+          "target": 50,
+          "low": 47.5,
+          "high": 52.5,
+          "value": "normal(50, 0.6)"
+        }
+      ],
+      "onFail": {
+        "holdTable": "deviations",
+        "release": "uniform(3d, 10d)",
+        "disposition": "retest passed; lot released"
+      }
+    }
+  ],
+  "stories": [
+    {
+      "id": "titer_drop",
+      "title": "The batch that came in light",
+      "pitch": "Batch two of the month is tracking about a quarter below normal titer. Mid-batch, DO probe 1 drifted low and everyone suspected oxygen limitation, but the redundant probe and the cell growth say otherwise. The real cause is quieter: a basal medium lot from an alternate supplier was released into use just before the batch was inoculated, and only the material lot records show it.",
+      "audienceLink": "Biologics MSAT and QA teams see how joining batch records, LIMS samples, material lots and bioreactor trends in one place turns a two-week investigation into an afternoon, and separates a noisy sensor from a real root cause.",
+      "events": [
+        {
+          "id": "media_switch",
+          "at": "-14d",
+          "kind": "hidden_cause",
+          "target": "basal_medium",
+          "reveals": "A basal medium lot from an alternate supplier (NFM-24-1187) was received and released; batches inoculated after it use it."
+        },
+        {
+          "id": "do_drift",
+          "at": "-7d",
+          "kind": "red_herring",
+          "target": "Suite2.BR2000.DOPct",
+          "parameters": {
+            "offset": -9,
+            "hours": 60
+          },
+          "reveals": "DO probe 1 drifted low for two and a half days while probe 2 held 40%: a sensor issue, not oxygen limitation."
+        },
+        {
+          "id": "low_titer_seen",
+          "at": "-3d",
+          "kind": "note",
+          "target": "BR2000",
+          "reveals": "Daily samples show titer about 25% under the previous batch at the same culture day."
+        },
+        {
+          "id": "investigation",
+          "at": "-20h",
+          "kind": "note",
+          "target": "BR2000",
+          "reveals": "MSAT opens a low-titer investigation and a CAPA comparing medium lots."
+        },
+        {
+          "id": "batch_harvest",
+          "at": "+12h",
+          "kind": "note",
+          "target": "production",
+          "reveals": "The light batch is harvested; its batch record shows the alternate medium lot."
+        }
+      ]
+    }
+  ],
+  "kpis": [
+    {
+      "id": "batches_30d",
+      "name": "Production batches started (30 days)",
+      "unit": "batches",
+      "formula": "rows('batch_records', 30d)"
+    },
+    {
+      "id": "ds_30d",
+      "name": "Drug substance made (30 days)",
+      "unit": "kg",
+      "formula": "produced('drug_substance', 30d)"
+    },
+    {
+      "id": "br_utilization",
+      "name": "BR2000 in culture (30 days)",
+      "unit": "%",
+      "formula": "100 * timeIn('BR2000', 'culture', 30d) / 30d"
+    },
+    {
+      "id": "deviations_30d",
+      "name": "Deviations opened (30 days)",
+      "unit": "deviations",
+      "formula": "rows('deviations', 30d)"
+    },
+    {
+      "id": "titer_now",
+      "name": "BR2000 titer (last 24 h)",
+      "unit": "g/L",
+      "formula": "mean('Suite2.BR2000.TiterGL', 24h)"
+    }
+  ]
+}

@@ -5,7 +5,7 @@ using IndustrialDataSim.Core.Plant.Shared;
 
 namespace IndustrialDataSim.Core.Design;
 
-// Snapshots of the 3.0 engine (DesignEngine.EngineVersion 2).
+// Snapshots of the 3.0 engine (DesignEngine.EngineVersion 3).
 //
 // A snapshot holds everything a resumed run needs to continue exactly as a straight run
 // would: every pending event with its ordering key, every random stream position (one
@@ -22,6 +22,12 @@ namespace IndustrialDataSim.Core.Design;
 // orders), the latest row of each table, lot id counters, the instant flows are settled
 // to and the repair times of planted failures not yet detected. Demand arrival streams
 // are per day and regenerated when a day is queued, so they need no position.
+// Since version 3: the timeline's last HistoryRetention (DesignTimeline.cs: state marks,
+// operation episodes, buffer and warning segments, failure and work spans) and every
+// table row's current values with the versions of that window (rules' row.* and
+// lookup() read any row; signals read rows as of their instant), each rule's firing
+// count, each quality check's counters, armed story holds and open quality holds.
+// Pending story events, story failure retries, timers and hold releases are events.
 internal sealed partial class DesignSimulation
 {
     private sealed record StateDto(
@@ -32,12 +38,13 @@ internal sealed partial class DesignSimulation
         List<FormulaStateEntry> FormulaState, List<string> ReportedFormulas, Dictionary<string, double> LastGood,
         List<EventDto> Events,
         DateTimeOffset SettledAt, Dictionary<string, int> LotIds, List<BufferState> Buffers, List<OperationState> Operations,
-        List<DemandState> Demand, List<LatestRowDto> LatestRows, Dictionary<long, double> PlantedRepairs);
+        List<DemandState> Demand, List<LatestRowDto> LatestRows, Dictionary<long, double> PlantedRepairs,
+        TimelineDto Timeline, Dictionary<string, long> RuleFired, List<QualityState> Quality, List<PendingHold> PendingHolds, List<OpenHold> OpenHolds);
 
     /// <summary>A table's latest row with typed values (row values are text, numbers, true/false or timestamps).</summary>
     private sealed record LatestRowDto(string Table, string Key, List<LatestValueDto> Columns);
 
-    private sealed record LatestValueDto(string Column, string Kind, string? Text, double Number, bool Flag, DateTimeOffset? Time);
+    internal sealed record LatestValueDto(string Column, string Kind, string? Text, double Number, bool Flag, DateTimeOffset? Time);
 
     private static LatestValueDto ToDto(string column, object? value) => value switch
     {
@@ -86,7 +93,9 @@ internal sealed partial class DesignSimulation
         design.Simulation, design.Seed, design.StartUtc.UtcTicks,
         string.Join(",", design.Assets.Select(a => a.Id)), string.Join(",", design.Failures.Select(f => f.Id)),
         string.Join(",", design.People.People.Select(p => p.Id)), string.Join(",", design.Maintenance.Preventive.Select(p => p.Id)),
-        string.Join(",", design.Buffers.Select(b => b.Id)), string.Join(",", design.Operations.Select(o => o.Id)), string.Join(",", design.Demand.Select(d => d.Id)));
+        string.Join(",", design.Buffers.Select(b => b.Id)), string.Join(",", design.Operations.Select(o => o.Id)), string.Join(",", design.Demand.Select(d => d.Id)),
+        string.Join(",", design.Rules.Select(r => r.Id)), string.Join(",", design.Quality.Select(q => q.Id)), string.Join(",", design.Signals.Select(s => s.Tag)),
+        string.Join(",", design.Stories.Select(s => s.Id + ":" + string.Join("/", s.Events.Select(e => e.Id + "@" + e.At.Ticks)))));
 
     private DesignSnapshot Capture(DateTimeOffset at)
     {
@@ -110,7 +119,8 @@ internal sealed partial class DesignSimulation
             settledAt, new Dictionary<string, int>(lotIds.Counters, StringComparer.Ordinal),
             buffers.Values.Select(b => b.State).ToList(), operations.Values.Select(o => o.State).ToList(), demands.Values.Select(d => d.State).ToList(),
             latestRows.Select(r => new LatestRowDto(r.Key, r.Value.Key, r.Value.Columns.Select(c => ToDto(c.Key, c.Value)).ToList())).ToList(),
-            new Dictionary<long, double>(plantedRepairs));
+            new Dictionary<long, double>(plantedRepairs),
+            CaptureTimeline(at), new Dictionary<string, long>(ruleFired, StringComparer.Ordinal), qualityStates.Values.ToList(), pendingHolds.ToList(), openHolds.Values.ToList());
         return new DesignSnapshot(DesignEngine.EngineVersion, at, changeLog.Sequence, JsonSerializer.Serialize(state, SnapshotJson));
     }
 
@@ -123,7 +133,7 @@ internal sealed partial class DesignSimulation
         catch (JsonException) { throw new DesignSnapshotException("The snapshot state is not valid 3.0 snapshot JSON. Replay the plant from its start."); }
         var simulation = new DesignSimulation(design, end, snapshot.AtUtc, fresh: false);
         if (state.Design != simulation.DesignKey() || state.ChangeSequence != snapshot.ChangeSequence)
-            throw new DesignSnapshotException("The snapshot belongs to another design or another version of this design (its assets, failures, people, preventive plans, buffers, operations, demand, seed or start differ). Replay the plant from its start.");
+            throw new DesignSnapshotException("The snapshot belongs to another design or another version of this design (its assets, failures, people, preventive plans, buffers, operations, demand, rules, quality checks, signals, stories, seed or start differ). Replay the plant from its start.");
         simulation.Load(state);
         return simulation;
     }
@@ -193,5 +203,10 @@ internal sealed partial class DesignSimulation
         foreach (var row in state.LatestRows)
             latestRows[row.Table] = new LatestRow { Key = row.Key, Columns = row.Columns.ToDictionary(c => c.Column, FromDto, StringComparer.Ordinal) };
         foreach (var (number, minutes) in state.PlantedRepairs) plantedRepairs[number] = minutes;
+        LoadTimeline(state.Timeline);
+        foreach (var (rule, fired) in state.RuleFired) ruleFired[rule] = fired;
+        foreach (var quality in state.Quality) qualityStates[quality.Check] = quality;
+        pendingHolds = state.PendingHolds;
+        openHolds = state.OpenHolds.ToDictionary(h => h.Key, StringComparer.Ordinal);
     }
 }

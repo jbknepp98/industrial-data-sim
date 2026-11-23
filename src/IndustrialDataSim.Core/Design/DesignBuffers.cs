@@ -123,7 +123,7 @@ internal sealed partial class DesignSimulation
         var state = buffer.State;
         if (state.Level == buffer.LevelBeforeChange && state.NetRate == state.SegmentRate) return;
         if (now > state.SegmentStart)
-            bufferSegments.Add(new DesignBufferSegment(buffer.Definition.Id, state.SegmentStart, now, state.SegmentFrom, buffer.LevelBeforeChange));
+            RecordBufferSegment(new DesignBufferSegment(buffer.Definition.Id, state.SegmentStart, now, state.SegmentFrom, buffer.LevelBeforeChange));
         state.SegmentStart = now;
         state.SegmentFrom = state.Level;
         state.SegmentRate = state.NetRate;

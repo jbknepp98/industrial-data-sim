@@ -8,15 +8,17 @@ the interview; people can write them by hand. 2.0 plant models (`kind: "plant"`,
 [plant-simulation.md](plant-simulation.md)) are a different format and keep the 2.0
 engine.
 
-Status: Phases 1-3 of [the 3.0 plan](11232026_any-plant-design-engine/plan.md). The
+Status: Phases 1-5 of [the 3.0 plan](11232026_any-plant-design-engine/plan.md). The
 format, its loader (`IndustrialDataSim.Core.Design.DesignLoader`) and the formula
 language (`IndustrialDataSim.Core.Formula`, see [Formulas](#formulas)) exist: every
-formula of a design is compiled when it loads. The 3.0 engine runs assets, failures,
-maintenance and the core tables ([plant-simulation.md, "3.0 engine"](plant-simulation.md#30-engine));
-operations, buffers, demand, rules, signals, quality and stories run from Phases 4-5.
+formula of a design is compiled when it loads. The 3.0 engine runs every section
+([plant-simulation.md, "3.0 engine"](plant-simulation.md#30-engine)) and
+`DesignPreview` summarizes a run ([Preview](#preview)). Hosting a design is Phase 6.
 
-Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json)
-(explained at the end).
+Examples, explained at the end: [steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json)
+(a mini-mill), [datacenter-hall.json](../examples/designs/datacenter-hall.json) (a data
+hall, no products) and [biologics-suite.json](../examples/designs/biologics-suite.json)
+(a monoclonal antibody suite).
 
 ## Rules for the whole file
 
@@ -316,6 +318,22 @@ Reserved words are the Postgres and SQL-standard reserved words listed in
 - `set`: 1–40 column-to-formula entries; every key a column of the table
   (`design.rule.unknown_column`, reported at `set`).
 
+How rules run: every event is matched against the rules **in declaration order**, at
+the instant it happens (then against the quality checks). An `insert` evaluates `when`
+(if any), then `key`, and writes a row whose columns start empty, the key column set to
+the key and each `set` column to its formula. An `update` finds the row by `key`;
+`when` and `set` read the row's values before the change as `row.*`, and only columns
+whose formula succeeded are written. A `key` formula that reads `row.*` (for example
+`row.order_id`) makes the update visit **every row** of the table, in the order rows
+were first written, changing those for which `when` holds (late orders every hour).
+Rule rows go to the change log like the engine's own. Run-time design errors, reported
+once per rule in the run's issues and the preview with the rule's path
+(`$.rules[3]`): `design.rule.duplicate_key` (an insert's key already exists; the row is
+not written: use a key unique per event such as `event.lot` or `id("X")`),
+`design.rule.missing_row` (an update's key names no row and `when` did not rule it out:
+guard it, for example `"when": "event.inputLot != ''"`), `design.rule.empty_key` (the
+key formula gave nothing).
+
 ### Event patterns
 
 Used by `rules[].on` and `quality[].on`, at most 120 characters:
@@ -350,7 +368,27 @@ asset state or story event that does not exist is `design.event.unknown_target`.
   (`design.signal.invalid_noise`); standard deviation or half-width.
 - `range`: `[minimum, maximum]`, finite, minimum below maximum
   (`design.signal.invalid_range`). *Optional* for text and boolean tags (then `[0, 1]`).
-  The engine reports values that leave it (Phase 5).
+  Number values are **clamped** to it when published; the preview reports every tag
+  whose values had to be clamped, a realism check (a tag that rests at 0 with noise
+  dips below 0: put the noise inside the running branch, `self.category == 'running' ?
+  90 + noise(1.2) : 0`).
+
+How a tag is computed: it is sampled at whole multiples of `sample` (counted from
+0001-01-01 UTC, so a 1h tag samples on the hour) from the plant start. Each sample is
+the formula evaluated at that instant against the plant as it was then (states,
+operations and phases, buffer levels, failures and warning ramps, work orders, rows),
+plus the `change` of every symptom whose failure's warning is above 0, plus the story
+effects on the tag ([Stories](#stories)), plus `noise` (stateless, by tag and sample
+time), then converted to the type (integer tags rounded) and clamped. A formula that
+fails at an instant publishes no sample then. The value is a **pure function of the
+instant**: the same run gives the same value whatever was sampled before, so slices,
+retries and resumed plants agree. `previous()` and `sumLast()` in a tag formula are
+evaluated along the tag's own grid, replayed from the start of the UTC day before the
+instant's day: a `sumLast` window is always complete, `previous(x)` is x at the
+previous sample, and a value held with `previous(signal(...))` holds for at least a
+day (then falls back to its initial value; a steel tap temperature is redrawn every
+heat). `signal("other")` in a tag formula reads the other tag's last sample at or
+before the instant. In `op.*`, a continuous run reports progress 0 and no amounts.
 
 ## Quality
 
@@ -360,7 +398,24 @@ asset state or story event that does not exist is `design.event.unknown_target`.
 - `parameters`: 1–12 `{ name, unit, target, low, high, value }` with
   `low <= target <= high` and `low < high` (`design.quality.invalid_limits`); `value` is a formula.
 - `onFail` *optional*: `{ holdTable, release, disposition }`; `holdTable` a domain table
-  (`design.quality.unknown_table`), `release` a duration formula.
+  (`design.quality.unknown_table`), `release` a duration formula. The engine fills the
+  hold table's columns it knows (it needs at least one besides the key,
+  `design.quality.hold_table_columns`): `lot_id`, `lot`, `batch_id` or `heat_id` (the
+  lot), `check_id` or `check_name`, `parameter` (the first failing one), `reason` or
+  `description` (check, value and limits), `result_value` or `measured_value`,
+  `held_utc`, `opened_utc`, `created_utc` or `detected_utc` (when held), `asset_id`,
+  `status` (`on_hold`, then `released`), and at release `released_utc` or `closed_utc`
+  and `disposition`.
+
+How checks run: a check takes every `sampleEvery`-th event of its pattern. Each value is
+evaluated with the triggering `event.*` (draws keyed by the check's result number); a
+result passes when every value is within `[low, high]`. A failed result with `onFail`
+opens a hold: a row keyed like `id()` from the table name (`quality_holds` gives
+`QH000001`, `deviations` `DEV000001`, sharing `id()`'s counters), the lot's core `lots`
+row goes `on_hold`, and after `release` the hold is released with the disposition (the
+lot's row becomes `released`). Then the result is emitted as `quality.result:<check>`:
+`event.lot` is the triggering event's lot, else its input lot (a pass-through operation
+such as a ladle furnace).
 
 ## Stories
 
@@ -373,9 +428,45 @@ cares. `events`: 1–12 `{ id, at, kind, target, parameters?, reveals? }`.
 - `kind`: `degrade`, `fail`, `shift`, `hold`, `red_herring`, `hidden_cause`, `note`
   (`design.story.invalid_kind`).
 - `target`: an asset id, signal tag, failure id, operation id or material id
-  (`design.story.unknown_target`).
+  (`design.story.unknown_target`); it must suit the kind (`design.story.invalid_target`,
+  below).
 - `parameters` *optional*: up to 12 entries of numbers, booleans or text up to 200
-  (`design.story.invalid_parameter`).
+  (`design.story.invalid_parameter`), each one of the kind's own
+  (`design.story.unknown_parameter` lists them).
+
+| Kind | Target | Parameters | What the engine does |
+|---|---|---|---|
+| `fail` | a failure id, or an asset (its first failure mode) | `repairMinutes` | The mode fails at the time (if the asset is already failed or under preventive work, every 10 minutes after for up to 12 hours). The repair takes `repairMinutes` when given, else the mode's mttr. The mode's own clock is left as it is. |
+| `degrade` | as `fail` | `hours` (default 24) | The failure's warning (`failure.warning`, so its symptoms) ramps from 0 at the time to 1 at the story's next `fail` of the same failure, else `hours` later, where the engine fails it. |
+| `shift` | a tag; or any target as a marker | `offset` (required on a tag, in its unit), `rampHours`, `hours` | Adds `offset`, reached over `rampHours`, for `hours` (default to the end). |
+| `hidden_cause` | as `shift` | `offset` (required on a tag), `rampHours` or `rampDays` | Adds `offset`, reached over the ramp, from then on. |
+| `red_herring` | as `shift` | `amplitude` or `offset` (one required on a tag), `periodMinutes` (default 30), `hours` (default 6) | Adds `offset` and a swing of `amplitude` with that period for `hours`, easing in and out over a tenth of it. |
+| `hold` | an operation, material or asset | `parameter` (text, default the check's first), `value` (default a quarter of the limit span above `high`) | The next quality result of a check triggered by an event about the target gets that value, fails and opens its hold. |
+| `note` | anything | none | Nothing but the moment. |
+
+Every story event, whatever its kind, emits `story:<story>.<event>` for rules, so a
+marker becomes rows (a change ticket on a PDU, a new medium lot from another supplier,
+an alarm). Formulas read a story with `story("id").active` (from its first event
+through its last) and `.progress` (0 to 1 across them). A hidden cause that should
+follow the data rather than the clock is best written through rows: the biologics
+titer reads its batch's medium lot (`lookup('material_lots', lookup('batch_records',
+op.lot, 'media_lot', ''), 'supplier', '')`), so only batches made with the alternate
+supplier's lot are low.
+
+Each event that fires is a **moment** (`DesignRun.StoryMoments`): planted and actual
+time, the tags and rows to look at (a failure's downtime and work order, a hold's row,
+rows rules wrote on the story event) and what it reveals (`reveals`, else a generated
+sentence). The preview and the demo guide list them.
+
+## Preview
+
+`DesignPreview.Build(run)` (`DesignPreviewReport`, `Summary()` for text) shows what a
+design does before anyone approves it: every core and domain table with its row,
+insert and update counts and example rows; every tag on an hourly grid with its raw
+minimum, maximum and mean and how many checked samples (every sample, at most once a
+minute) left the range; utilization and planned and unplanned downtime per area;
+buffer extremes; each KPI at the run's end; the story moments; and run-time issues
+(rule errors, formulas that failed). Its words come from the design only.
 
 ## Formulas
 
@@ -511,7 +602,7 @@ exponent when the symbol is not itself a unit (`cm3`).
 | `self.state`, `self.category`, `self.id` | the asset's state id, its category (`running`, `idle`, `starved`, `blocked`, `setup`, `down`, `maintenance`, `standby`, `offline`), its id |
 | `self.<attribute>`, `self.attr("name")` | an attribute of the asset (a plain number or text) |
 | `asset("CC1").state`, `.category`, `.id`, `.attr("strands")` | another asset |
-| `signal("Melt.EAF1.TapTempC")` | the tag's value at the same instant, in its unit; signals may not read each other in a cycle (`design.formula.cycle`); `previous(signal("tag"), initial)` reads the last published sample and breaks a cycle |
+| `signal("Melt.EAF1.TapTempC")` | in a tag formula, the other tag's last sample at or before the instant; in rules, quality checks, demand and engine formulas, the tag's last published sample strictly before the instant; in the tag's unit. Signals may not read each other in a cycle (`design.formula.cycle`); `previous(signal("tag"), initial)` reads the sample before and breaks a cycle |
 | `buffer("ladle_queue").level`, `.free`, `.capacity`, `.fraction`, `.nextLot` | level, free space and capacity in the material's unit; fraction full (0 to 1); the quantity of the oldest lot in it (the next out; the level when it holds untracked material) |
 | `op.active`, `op.done` | an operation is running; the last batch or cycle has finished and no new one has started |
 | `op.elapsed`, `op.progress` | time since the batch, run or cycle started; 0 to 1 through it |
@@ -526,8 +617,8 @@ exponent when the symbol is not itself a unit (`cm3`).
 | `time.minutesInState`, `time.sinceStart` | time in the asset's current state; time since the plant's history started (durations) |
 | `row.<column>` | in a rule, the row being written, before the rule changes it. An update rule whose key reads `row` applies to every row for which `when` holds |
 | `event.<field>` | the triggering event (below) |
-| `lookup("table", key, "column", default?)` | a column of the row with this key; without a default, no row is a run-time error |
-| `latest("table", "column", default?)` | a column of the most recently inserted row (as it is now, updates included); without a default, an empty table is a run-time error. The engine keeps the latest row of every table it writes (core tables and demand rows; rule rows from Phase 5) |
+| `lookup("table", key, "column", default?)` | a column of the row with this key, of any core or domain table (in a tag formula, as the row was at the sample instant); without a default, no row is a run-time error |
+| `latest("table", "column", default?)` | a column of the most recently inserted row (as it is now, updates included; in a tag formula, as of the instant); without a default, an empty table is a run-time error |
 
 Event fields (every event also has `event.time`):
 
@@ -539,8 +630,8 @@ Event fields (every event also has `event.time`):
 | `lot.created` | `lot`, `parentLot` (the parent that gave the most), `material`, `asset`, `operation`, `quantity` (material's unit), `sequence` (integer), `duration`, `order` |
 | `demand` | `demand`, `sequence`, `quantity`, `due` (when the demand has one) |
 | `quality.result` | `check`, `lot`, `asset`, `passed`, `result("parameter")` (parameter's unit) |
-| `story` | `story`, `event` |
-| `timer` | `time` only |
+| `story` | `story`, `event` (emitted for every story event, whatever its kind) |
+| `timer` | `time` only (fires at the plant start plus whole multiples of the period) |
 
 ### Functions
 
@@ -574,7 +665,7 @@ All functions are deterministic. Arguments marked "text" must be written in quot
 | `sumLast(x, window)` | sum of x over this formula's evaluations within a written window of at most 24h | `sumLast(signal("Hall.IT.LoadKW") * 1 [min], 1h)` |
 | `format("pattern", x, ...)` | text from a pattern with `{0}` to `{7}`, optionally `{0:000000}`, `{0:0.0}`, `{0:#,##0}`, `F0`-`F6`, `N0`-`N6` | `format("Firmware update on {0}", self.id)` |
 | `id("prefix")` | a new key (rules and demand only); each evaluation allocates one | `id("CHG")` |
-| `mean("tag", window)`, `integral("tag", window)` | time-weighted mean, or integral in unit times hours, over a window of at most 24h (rules, quality, demand, KPIs) | `integral("Melt.EAF1.PowerMW", event.duration)` |
+| `mean("tag", window)`, `integral("tag", window)` | time-weighted mean, or integral in unit times hours, of the tag's published samples in a window of at most 24h ending now, each sample holding until the next (rules, quality, demand, KPIs) | `integral("Melt.EAF1.PowerMW", event.duration)` |
 | `rows("table", window)` | rows inserted in the window (KPIs) | `rows("heats", 24h)` |
 | `timeIn("asset", "state or category", window)` | time in it during the window (KPIs) | `timeIn("CC1", "running", 24h)` |
 | `produced("material", window)`, `consumed("material", window)` | amount in the window (KPIs) | `produced("coil", 7d)` |
@@ -590,7 +681,10 @@ All functions are deterministic. Arguments marked "text" must be written in quot
   `failure:<id>.symptoms[n].change`, `preventive:<id>.duration`,
   `operation:<id>.duration`, `.rate`, `.cycle`, `.lotSize`, `.phases.<phase>.duration`,
   `.consumes[n].quantity`, `.produces[n].quantity`, `.orders.changeover.duration`,
-  `demand:<id>.quantity`, `.due`, `.fields.<column>`), otherwise the JSON path, so adding an asset or failure mode before another does not change its draws.
+  `demand:<id>.quantity`, `.due`, `.fields.<column>`, `rule:<id>.key`, `.when`,
+  `.set.<column>`, `quality:<id>.parameters.<name>`, `.onFail.release`, `kpi:<id>`), so
+  adding an asset, failure mode, rule or check before another does not change its draws.
+  A rule's draws are also keyed by its firing count, a check's by its result number.
   The engine draws a transition's delay with the asset's own state-change count as
   instance, and a repair's time with the failure mode and the repair's number. The
   same design, seed and anchor give the same values on every run.
@@ -710,12 +804,15 @@ invalid_key_type); `design.column.*` (invalid_name, reserved_name, standard_colu
 invalid_type); `design.rule.*` (unknown_table, core_table, invalid_action,
 unknown_column); `design.event.*` (invalid_pattern, unknown_target); `design.signal.*`
 (invalid_tag, duplicate_tag, unknown_asset, invalid_unit, invalid_type, invalid_sample,
-invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table);
-`design.story.*` (invalid_time, event_outside_window, invalid_kind, unknown_target,
-invalid_parameter); `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
+invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table,
+hold_table_columns); `design.story.*` (invalid_time, event_outside_window, invalid_kind,
+unknown_target, invalid_target, invalid_parameter, unknown_parameter); `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
 unknown_reference, type, unit, cycle, budget; runtime at run time). Run-time engine
 issues (in `DesignRun.Issues`, never thrown): `design.formula.runtime`,
-`design.engine.planted_failure_skipped`, `design.engine.resume_loop`.
+`design.engine.planted_failure_skipped` (also a story failure whose asset stayed out of
+service for 12 hours), `design.engine.resume_loop`, `design.engine.event_loop` (quality
+checks triggering each other endlessly at one instant), `design.rule.duplicate_key`,
+`design.rule.missing_row`, `design.rule.empty_key`.
 
 ## The steel example
 
@@ -759,8 +856,63 @@ issues (in `DesignRun.Issues`, never thrown): `design.formula.runtime`,
   clogging, reheat burner trip, F3 work-roll chock bearing (rising vibration), mandrel
   drive.
 - **Story** "The bearing that keeps failing": F3's bearing fails three times in two
-  weeks; a caster mold-level wobble at the same time is a red herring; the hidden cause
-  is chock lubrication pressure drifting down since a pump seal change.
+  weeks (`fail`); a caster mold-level swing at the same time is a red herring (6 mm,
+  10 hours); the hidden cause is chock lubrication pressure drifting down 1.4 bar over
+  12 days since a pump seal change (`hidden_cause` on the tag); before the third
+  failure a `degrade` ramps the F3 vibration for two days.
 
 The design has no beverage concepts: products are materials with units, and orders
 are rows of the plant's own `customer_orders` table.
+
+## The data center example
+
+`examples/designs/datacenter-hall.json` is **CedarRidgeHall3**, a 1.5 MW colocation data
+hall in northern Virginia, 30 days of history, with **no materials or operations**:
+
+- **Electrical**: two 13.2 kV utility feeds, 2N UPS A and B (1,500 kW each, about 38%
+  loaded), a 2.5 MW standby generator (weekly no-load exercise; it starts when a feed
+  is lost while the UPS rides on battery for a few seconds), eight 300 kVA PDUs feeding
+  rows A-D from both sides (a PDU carries its whole row when its partner trips).
+- **Mechanical**: six chilled-water CRAH units (supply 18 degC, return about 30.5, EC fans
+  about 64%, fan power by the cube law; when a unit is out the others take its load) and
+  two chillers in lead/lag (the lag chiller starts when the lead trips). Chiller power
+  follows the cooling load and the outdoor temperature; PUE about 1.27.
+- **IT load**: a `profile` generator writes a capacity snapshot every 15 minutes (IT
+  load around 1.15 MW with a midday peak, a weekend dip and growth as racks are
+  installed); the IT load tag follows it with `latest()`.
+- **Tables**: `incidents` (one per detected failure, resolved at the repair),
+  `change_requests` (a calendar generator; a timer rule completes them after their
+  window), `alarms` (EPMS and BMS alarms from state changes and a 15-minute rack inlet
+  check above 27 degC), `capacity_snapshots`.
+- **Story** "The CRAH that wore itself out": CRAH-3's chilled water valve actuator
+  sticks at 35% (`hidden_cause` marker; the valve trend goes flat while the other units
+  modulate and supply air runs 2 degC warm), the fan runs near full speed and its
+  bearing degrades for five days, then fails; two hours earlier a PDU A3 firmware
+  change moves Row C's load to the B side (`red_herring` on both PDU tags, with its
+  change ticket and an alarm).
+
+## The biologics example
+
+`examples/designs/biologics-suite.json` is **RiverbendBio**, a single-use monoclonal
+antibody drug substance suite, 30 days of history:
+
+- **Upstream**: a seed train (vial thaw, shake flasks, 50 L rocker, 500 L N-1; 11 days)
+  scheduled from the bioreactor (it starts four days into each culture) feeds a 2000 L
+  fed-batch production bioreactor: 14-day cultures in four phases with a temperature
+  shift from 36.5 to 33 degC on day 5, VCD peaking near 20e6 cells/mL, viability falling
+  to about 87%, a daily glucose feed sawtooth, titer about 5.4 g/L at harvest, then a
+  36-hour turnaround (`culture -> turnaround when op.done`).
+- **Downstream**: each harvest is clarified (disc-stack centrifuge and depth filters),
+  captured on Protein A (UV, conductivity and pH by phase) and concentrated and
+  diafiltered on a UF/DF skid into a drug substance lot (`DS-`), about 8-9 kg a batch.
+- **Tables**: `batch_records`, `process_steps` (one per unit operation),
+  `deviations` (holds from failed release or EM results, equipment failures, QA
+  events), `samples` (daily in-process, environmental monitoring, release results),
+  `material_lots` (basal medium receipts; a batch takes the newest), `capa`.
+- **Story** "The batch that came in light": a basal medium lot from an alternate
+  supplier is received (`hidden_cause` marker writing the `material_lots` row); the
+  batch inoculated on it runs about 26% below normal titer, which shows only by
+  joining its batch record to the lot; a DO probe drifts 9 points low for 2.5 days
+  (`red_herring` on the probe's tag, with a minor deviation) while the redundant probe
+  holds 40%; MSAT opens an investigation and a CAPA.
+

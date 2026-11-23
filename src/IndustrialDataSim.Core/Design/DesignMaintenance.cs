@@ -47,7 +47,7 @@ internal sealed partial class DesignSimulation
     }
 
     /// <summary>The asset fails: downtime row, down state, detection queued; a natural failure redraws the mode's clock.</summary>
-    private void StartFailure(AssetRuntime asset, FailureRuntime failure, bool planted, double repairMinutes)
+    private void StartFailure(AssetRuntime asset, FailureRuntime failure, bool planted, double repairMinutes, string? story = null)
     {
         failure.Active = true;
         failure.Occurrences++;
@@ -56,8 +56,10 @@ internal sealed partial class DesignSimulation
         asset.ReturnState = asset.State.Id;
         string downtime = ids.Next("DT");
         long number = ++failureCount;
+        // A story failure is planted like a caller's (the mode's clock is kept) but marked with its story event instead.
         failures.Add(new DesignFailureRecord(number, failure.Definition.Id, asset.Definition.Id, planted ? 0 : failure.Drawn, now, null, null, downtime, null,
-            failure.LeadHours, planted));
+            failure.LeadHours, planted && story is null) { Story = story });
+        FailureSpanStarted(asset, failure.Definition.Id);
         if (planted && repairMinutes > 0) plantedRepairs[number] = repairMinutes;
         Record("downtime_events", downtime, "insert", new()
         {
@@ -93,6 +95,7 @@ internal sealed partial class DesignSimulation
         Record("downtime_events", record.DowntimeId, "update", new() { ["detected_utc"] = now });
         CreateWorkOrder(order, "Failure detected: " + failure.Definition.Name);
         asset.ActiveWorkOrder = order.Id;
+        WorkSpanActive(asset, order);
         Emit("failure.detected", failure.Definition.Id, null, new()
         {
             ["failure"] = failure.Definition.Id, ["asset"] = asset.Definition.Id, ["downtime"] = record.DowntimeId, ["workOrder"] = order.Id,
@@ -200,6 +203,7 @@ internal sealed partial class DesignSimulation
             asset.ReturnState = asset.State.Id;
             asset.PreventiveInProgress = true;
             asset.ActiveWorkOrder = order.Id;
+            WorkSpanActive(asset, order);
             order.DowntimeId = ids.Next("DT");
             order.DowntimeStart = now;
             Record("downtime_events", order.DowntimeId, "insert", new()
@@ -212,6 +216,7 @@ internal sealed partial class DesignSimulation
             SetState(asset, hold.Id, order.Id);
         }
         order.Started = now;
+        WorkSpanStarted(asset, order);
         var update = new Dictionary<string, object?> { ["status"] = "in_progress", ["started_utc"] = now };
         if (order.Kind == "preventive") update["downtime_id"] = order.DowntimeId;
         Record("work_orders", order.Id, "update", update);
@@ -236,6 +241,7 @@ internal sealed partial class DesignSimulation
         technician.Busy = false;
         technician.Completed++;
         openWorkOrders.Remove(order);
+        WorkSpanCompleted(asset, order);
         var downtimeDuration = now - order.DowntimeStart!.Value;
         Record("downtime_events", order.DowntimeId!, "update", new()
         {
@@ -248,6 +254,7 @@ internal sealed partial class DesignSimulation
             asset.ActiveFailure = null;
             int slot = failures.FindIndex(f => f.Number == order.FailureNumber);
             failures[slot] = failures[slot] with { RepairedUtc = now };
+            FailureSpanRepaired(asset, failure.Definition.Id);
             Emit("failure.repaired", failure.Definition.Id, null, new()
             {
                 ["failure"] = failure.Definition.Id, ["asset"] = asset.Definition.Id, ["downtime"] = order.DowntimeId, ["workOrder"] = order.Id,

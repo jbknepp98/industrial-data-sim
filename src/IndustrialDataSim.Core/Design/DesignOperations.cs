@@ -18,7 +18,8 @@ namespace IndustrialDataSim.Core.Design;
 //           transition): processing time stops and resumes when it returns.
 //   end     after the full processing time: outputs are evaluated and put into their
 //           buffers when they fit; otherwise the batch holds them and the asset waits
-//           blocked until they fit. Then the next batch starts at once if it can.
+//           blocked until they fit. Then the asset's conditions are checked (op.done is
+//           true now) and, unless a transition moves it, the next batch starts at once.
 //   Phases split the batch duration in proportion to their own durations, so the
 //   duration formula is the authority and phases give its shape.
 //
@@ -31,7 +32,7 @@ namespace IndustrialDataSim.Core.Design;
 //   stops when its asset leaves its run states or a buffer empties or fills (DesignBuffers.cs).
 //
 // Records: each finished batch, cycle and continuous run is a DesignOperationRecord, with
-// its phases' actual spans, for signals and rules (Phase 5); operation.started and
+// its phases' actual spans; operation.started and
 // operation.finished occurrences carry the event fields rules read.
 internal sealed partial class DesignSimulation
 {
@@ -121,7 +122,7 @@ internal sealed partial class DesignSimulation
                 return;
             }
         FinishBatch(operation);
-        if (operation.Asset.Hold is null) StartOperation(operation);
+        if (operation.Asset.Hold is null) NextBatch(operation);
     }
 
     // ---------------- batch and discrete ----------------
@@ -184,6 +185,7 @@ internal sealed partial class DesignSimulation
         state.RunningSince = now;
         state.Version++;
         At(now + TimeSpan.FromMinutes(state.DurationMinutes), new DesignEvent(DesignEventKind.OperationEnd, Target: definition.Id, Version: state.Version));
+        BeginEpisode(operation);
         Emit("operation.started", definition.Id, null, OperationFields(operation, TimeSpan.FromMinutes(state.DurationMinutes)));
     }
 
@@ -194,6 +196,7 @@ internal sealed partial class DesignSimulation
         state.ProcessedMinutes += (now - since).TotalMinutes;
         if (now > since) state.Stretches.Add(new BatchStretch { Start = since, End = now });
         state.RunningSince = null;
+        EpisodePaused(operation);
         state.Version++; // the pending end is void; resuming queues a new one
     }
 
@@ -203,6 +206,7 @@ internal sealed partial class DesignSimulation
         if (state.RunningSince is not null) return;
         state.RunningSince = now;
         state.Version++;
+        EpisodeResumed(operation);
         double remaining = Math.Max(0, state.DurationMinutes - state.ProcessedMinutes);
         At(now + TimeSpan.FromMinutes(remaining), new DesignEvent(DesignEventKind.OperationEnd, Target: operation.Definition.Id, Version: state.Version));
     }
@@ -215,6 +219,7 @@ internal sealed partial class DesignSimulation
         if (state.RunningSince is { } since && now > since) state.Stretches.Add(new BatchStretch { Start = since, End = now });
         state.RunningSince = null;
         state.ProcessedMinutes = state.DurationMinutes;
+        EpisodePaused(operation);
         var outputs = operation.Definition.Produces.Select(f => Math.Max(0, EvaluateNumber(operation, f.Quantity, state.Number, 0))).ToList();
         state.HeldOutputs = outputs;
         for (int i = 0; i < outputs.Count; i++)
@@ -223,12 +228,13 @@ internal sealed partial class DesignSimulation
             if (buffer.State.Level + outputs[i] > buffer.Definition.Capacity + Tolerance(buffer))
             {
                 state.Holding = true;
+                EpisodeHolding(operation);
                 HoldAsset(operation, StateCategory.Blocked, buffer);
                 return;
             }
         }
         FinishBatch(operation);
-        if (operation.Asset.Hold is null) StartOperation(operation);
+        if (operation.Asset.Hold is null) NextBatch(operation);
     }
 
     /// <summary>
@@ -257,6 +263,7 @@ internal sealed partial class DesignSimulation
         state.Holding = false;
         state.HeldOutputs = [];
         state.LastFinished = now;
+        EndEpisode(operation);
         var record = new DesignOperationRecord(definition.Id, operation.Asset.Definition.Id, state.Number, state.Lot, state.InputLot, state.Order, state.Started, now,
             new Dictionary<string, double>(state.Consumed, StringComparer.Ordinal), new Dictionary<string, double>(state.Produced, StringComparer.Ordinal), PhaseSpans(operation));
         operationRecords.Add(record);
@@ -264,6 +271,18 @@ internal sealed partial class DesignSimulation
         if (state.Lot is not null && outputs.Count > 0) CompleteLot(operation, state.Lot, outputs[0], state.LotStart ?? state.Started);
         state.Lot = null;
         CheckOrderComplete(operation);
+    }
+
+    /// <summary>
+    /// After a batch or cycle has put its outputs: the end of a batch touches the asset, so
+    /// its conditions are checked first (a bioreactor's "culture -> turnaround when
+    /// op.done" ends a run of batches); only when no transition moves it does the next
+    /// batch start at once.
+    /// </summary>
+    private void NextBatch(OperationRuntime operation)
+    {
+        if (EvaluateTransitions(operation.Asset, "transition")) return;
+        StartOperation(operation);
     }
 
     /// <summary>How a produced quantity of flow <paramref name="flow"/> splits into lots.</summary>
@@ -339,6 +358,7 @@ internal sealed partial class DesignSimulation
         state.Produced = new(StringComparer.Ordinal);
         state.InputLot = operation.MainInput >= 0 ? operation.ConsumeBuffers[operation.MainInput]!.State.Lots.FirstOrDefault(p => p.Lot is not null)?.Lot : null;
         OpenLotWindow(operation);
+        BeginEpisode(operation);
         foreach (var buffer in operation.ConsumeBuffers.Concat(operation.ProduceBuffers)) if (buffer is not null) RecomputeNetRate(buffer);
         Emit("operation.started", definition.Id, null, OperationFields(operation, TimeSpan.Zero));
         ScheduleBoundary(operation);
@@ -352,6 +372,7 @@ internal sealed partial class DesignSimulation
         state.InProgress = false;
         state.LastFinished = now;
         state.Version++; // void the pending boundary
+        EndEpisode(operation);
         foreach (var buffer in operation.ConsumeBuffers.Concat(operation.ProduceBuffers)) if (buffer is not null) RecomputeNetRate(buffer);
         var definition = operation.Definition;
         operationRecords.Add(new DesignOperationRecord(definition.Id, operation.Asset.Definition.Id, state.Number, state.Lot, state.InputLot, state.Order, state.Started, now,
@@ -439,7 +460,11 @@ internal sealed partial class DesignSimulation
                 if (i != 0) portions = [new LotPortion { Lot = null, Quantity = amount }];
                 else if (definition.LotPrefix is { } prefix)
                 {
-                    state.Lot ??= lotIds.Next(prefix);
+                    if (state.Lot is null)
+                    {
+                        state.Lot = lotIds.Next(prefix);
+                        EpisodeLot(operation);
+                    }
                     state.LotQuantity += amount;
                     portions = [new LotPortion { Lot = state.Lot, Quantity = amount }];
                 }

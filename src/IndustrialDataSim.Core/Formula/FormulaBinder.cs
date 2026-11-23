@@ -41,6 +41,19 @@ internal sealed partial class FormulaBinder
     /// <summary>A new call slot for a random or stateful call (stable: assigned in text order).</summary>
     public int NextSlot() => nextSlot++;
 
+    /// <summary>
+    /// True once the formula uses <c>previous()</c> or <c>sumLast()</c>: its value depends on
+    /// its earlier evaluations. The engine evaluates such a signal along its own sample grid
+    /// (DesignSignals.cs) so the value stays a function of the instant.
+    /// </summary>
+    public bool UsesState { get; set; }
+
+    /// <summary>True once the formula reads <c>row.*</c> (an update rule whose key reads the row visits every row).</summary>
+    public bool UsesRow { get; set; }
+
+    /// <summary>Tables the formula reads with <c>lookup()</c> (any row, by key): the engine keeps their rows.</summary>
+    public HashSet<string> LookupTables { get; } = new(StringComparer.Ordinal);
+
     /// <summary>Records a problem and returns a poison node in its place.</summary>
     public FormulaNode Error(string code, int column, string message)
     {

@@ -363,6 +363,12 @@ public sealed class CompiledFormula
     public FormulaType Type { get; }
     /// <summary>Signals read at the same instant (dependencies for ordering and cycle checks); reads inside previous() are not listed.</summary>
     public IReadOnlyList<FormulaSignalReference> Signals { get; }
+    /// <summary>The formula uses previous() or sumLast(), so its value depends on its earlier evaluations.</summary>
+    public bool IsStateful { get; init; }
+    /// <summary>The formula reads row.* (the row a rule is writing).</summary>
+    public bool ReadsRow { get; init; }
+    /// <summary>Tables the formula reads with lookup().</summary>
+    public IReadOnlyList<string> LookupTables { get; init; } = [];
 
     internal FormulaNode Body { get; }
     internal FormulaNode? Fallback { get; }

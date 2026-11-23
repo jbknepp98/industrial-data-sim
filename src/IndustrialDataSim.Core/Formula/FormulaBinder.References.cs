@@ -392,6 +392,7 @@ internal sealed partial class FormulaBinder
             return new PoisonNode(column);
         if (!info.Columns.TryGetValue(name, out var columnInfo))
             return Error("design.formula.unknown_reference", column, $"Table {table} has no column with this name." + Suggest(name, info.Columns.Keys));
+        UsesRow = true;
         return new ReferenceNode(ColumnType(columnInfo), column, f => f.Context.Row(name));
     }
 
@@ -499,6 +500,7 @@ internal sealed partial class FormulaBinder
         if (key.Type.Kind != keyType.Kind)
             return Error("design.formula.type", call.Arguments[1].Column, $"The key of {table.Name} is {keyType.Explain()}, but this is {key.Type.Explain()}.");
         string name = table.Name;
+        LookupTables.Add(name);
         var read = new CallNode(ColumnType(info), call.Column, [key], (f, v) =>
             f.Context.Lookup(name, v[0], column) ?? FormulaValue.Fail(FormattableString.Invariant($"Column {call.Column}: no row of {name} has this key. Give lookup a default as its fourth argument.")));
         return WithDefault(read, call.Arguments.Count == 4 ? call.Arguments[3] : null, call.Column, "lookup");

@@ -60,7 +60,7 @@ public class DesignEngineCoreTests
             {
                 double runningHours = run.Segments.Where(s => s.Asset == failure.Asset && s.Category == StateCategory.Running).Sum(s => (s.End - s.Start).TotalHours);
                 expected += runningHours / failure.MtbfHours;
-                observed += run.Failures.Count(f => f.Failure == failure.Id);
+                observed += run.Failures.Count(f => f.Failure == failure.Id && f.Story is null); // story failures are planted, not drawn
             }
         }
         Assert.True(expected > 40, $"Too few expected failures ({expected:F1}) for a meaningful check.");
@@ -350,7 +350,8 @@ public class DesignEngineCoreTests
         var json = Steel();
         json["seed"] = 7;
         var run = RunSteel(json);
-        var withSymptoms = run.Failures.Where(f => f.LeadHours > 0 && f.FailedUtc > run.StartUtc.AddHours(f.LeadHours)).ToList();
+        // Story failures (Phase 5) are planted at their story's times, not by the mode's clock.
+        var withSymptoms = run.Failures.Where(f => f.Story is null && f.LeadHours > 0 && f.FailedUtc > run.StartUtc.AddHours(f.LeadHours)).ToList();
         Assert.NotEmpty(withSymptoms);
         foreach (var failure in withSymptoms)
         {
@@ -358,6 +359,7 @@ public class DesignEngineCoreTests
             // rises, reaching 1 at the failure. Running hours never exceed wall time, so half
             // a lead time before the failure it is at least 0.5.
             var previousRepair = run.Failures.Where(f => f.Failure == failure.Failure && f.RepairedUtc < failure.FailedUtc).Select(f => f.RepairedUtc!.Value).DefaultIfEmpty(run.StartUtc).Max();
+            if (run.Failures.Any(f => f.Story is not null && f.Failure == failure.Failure && f.FailedUtc < failure.FailedUtc && f.FailedUtc > failure.FailedUtc.AddHours(-3 * failure.LeadHours))) continue;
             var from = previousRepair > failure.FailedUtc.AddHours(-3 * failure.LeadHours) ? previousRepair.AddMinutes(1) : failure.FailedUtc.AddHours(-3 * failure.LeadHours);
             double last = -1;
             for (var t = from; t < failure.FailedUtc; t = t.AddMinutes(10))
@@ -404,7 +406,8 @@ public class DesignEngineCoreTests
     {
         var json = Steel();
         var rm1 = json["assets"]!.AsArray().First(a => a!["id"]!.GetValue<string>() == "RM1")!;
-        rm1["transitions"]!.AsArray().Add(new JsonObject { ["from"] = "rolling", ["to"] = "starved", ["when"] = "signal('Roll.FM1.ExitGaugeMm') > 100" });
+        // lookup() without a default fails at run time when no row has the key.
+        rm1["transitions"]!.AsArray().Add(new JsonObject { ["from"] = "rolling", ["to"] = "starved", ["when"] = "lookup('heats', 'no such heat', 'tap_temp_c') > 100" });
         var run = RunSteel(json);
         var issue = Assert.Single(run.Issues);
         Assert.Equal("design.formula.runtime", issue.Code);

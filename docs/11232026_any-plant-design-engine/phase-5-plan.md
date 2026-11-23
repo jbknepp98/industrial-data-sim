@@ -79,14 +79,42 @@ golden unchanged.
 
 <success-criteria>
 <automated-verification>
-- [ ] Build; `--filter "FullyQualifiedName~Design"`; full suite
+- [x] Build; `--filter "FullyQualifiedName~Design"`; full suite
 </automated-verification>
 <end-to-end-verification>
-- [ ] For each fixture print the preview summary and review it against a short realism checklist written into the test notes (units, magnitudes, rhythms, correlations)
-- [ ] Spot-check 20 rows per domain table per fixture for internal consistency (timestamps ordered, statuses legal, keys linked)
-- [ ] Grep the three previews for beverage words (`case`, `sku`, `brix`, `filler`): none
+- [x] For each fixture print the preview summary and review it against a short realism checklist written into the test notes (units, magnitudes, rhythms, correlations)
+- [x] Spot-check 20 rows per domain table per fixture for internal consistency (timestamps ordered, statuses legal, keys linked)
+- [x] Grep the three previews for beverage words (`case`, `sku`, `brix`, `filler`): none
 
 **Verification Agent Team** runs the items above and reports per item.
+
+Done (November 23, 2026): Design/Formula/golden filter (441) and the full suite (1605)
+pass; 2.0 golden hashes unchanged. Previews (`FLOWSIM_DESIGN_DUMP=<dir>`, test
+`RunsThirtyDaysWithNoTagOutOfRangeAndNoRuleOrFormulaErrors`) reviewed against the
+realism checklist in `DesignFixtureTests`' notes: steel 18 tables / 39,145 rows / 27
+tags, data hall 15 / 3,170 / 62, biologics 17 / 200 / 36; 0 tags out of range, 0 issues;
+7, 6 and 4 story moments at their planted times. 20 rows per domain table checked by
+`TwentyRowsPerDomainTableAreConsistent`; no beverage words in the three previews.
+30-day runs: steel ~1.8-3 s (0.5 s without rules: integral/mean read ~600k samples),
+data hall ~1.4 s, biologics 0.1 s; previews 1-6 s.
+Deviations, with reasons: a timeline (`DesignTimeline.cs`) records history per asset,
+buffer, failure and table so tags are pure at any instant, during the run and after;
+engine-time `signal()`, `mean()`, `integral()` read samples strictly before now (final);
+`previous()`/`sumLast()` in tags replay the tag's grid from the start of the previous
+UTC day; a failing tag formula publishes no sample (not "last good", which is order
+dependent); warning segments now start where the ramp begins (a symptom no longer
+creeps up over days; planted failures show no ramp); after a batch ends the asset's
+conditions are checked before the next batch starts (`culture -> turnaround when
+op.done`); story parameters are a fixed vocabulary per kind with new loader codes
+(`design.story.invalid_target`, `unknown_parameter`), steel's story params renamed
+(`offset`, `rampHours`, `amplitude`); hold tables need an engine-fillable column
+(`design.quality.hold_table_columns`) and hold keys share `id()` counters; story `fail`
+retries while the asset is out of service and is recorded with `Story`, not `Planted`;
+rule/quality/KPI identities are id-based; steel fixture fixes (noise moved inside
+running branches, power only while the batch processes, `slab_charged` guarded,
+coils credited to `event.order`); DC IT load is a 15-minute `profile` into
+`capacity_snapshots`; biologics titer follows its batch's medium lot through
+`lookup()`; snapshot version 3 keeps 74 h of timeline and rows by need (steel ~4 MB).
 </end-to-end-verification>
 </success-criteria>
 
