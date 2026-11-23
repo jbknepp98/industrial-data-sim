@@ -49,8 +49,12 @@ design in the real runtime beside 2.0 plants: `plant design validate|preview|bui
 in the CLI, and `plant sync|status|run|remove` and the web container's hosting work
 for either engine (see [3.0 runtime](#30-runtime-phase-6)). Phase 8 adds the AI
 design pipeline and the `design_plant` tool ([the AI design
-pipeline](#30-the-ai-design-pipeline-phase-8)); the page does not offer it yet and
-cannot approve a 3.0 plant (Phase 9).
+pipeline](#30-the-ai-design-pipeline-phase-8)). Phase 9 puts it on the page: **+ New
+plant always starts a 3.0 design interview**, which designs, reviews, previews,
+approves and rebuilds 3.0 plants, and a Designs view lists every saved design and
+starts a new plant from one ([the 3.0 interview and page](#30-the-interview-and-page-phase-9)).
+2.0 plants keep their own interview. The plant browser's Summary, Time series and
+Tables, the demo guide and the Gage kit still cover only 2.0 plants (Phase 10).
 
 ## Commands
 
@@ -1294,9 +1298,10 @@ Progress events (`DesignProgress`): `design.stage` (`started`, `repairing`, `acc
 ### The interview tool
 
 `design_plant { simulation, brief_notes, based_on_design, change_stages }` runs the
-pipeline inside an interview turn. It is offered only with
-`InterviewOptions.DesignTools` (and a design store passed to the session): existing
-interviews keep their four tools (Phase 9 turns it on for the 3.0 interview flavor).
+pipeline inside an interview turn. It is offered only in the 3.0 design interview
+(flavor `design`, or `InterviewOptions.DesignTools`) with a design store passed to the
+session: 2.0 interviews keep their four tools (see [the 3.0 interview and
+page](#30-the-interview-and-page-phase-9)).
 The brief is the recorded audience profile, `brief_notes` (up to 6000 characters) and
 every file attached in the interview. On success the design becomes the draft
 (`DraftModelJson`, told apart from a 2.0 model by `kind: "plant-design"`), the preview
@@ -1334,6 +1339,99 @@ PDU_A1-B2, CH1-2, CRAH01-04, GEN1; bms_alarms, epms_demand, change_tickets,
 incident_tickets) and the remaining blocking findings were engine-level (ranges, runtime
 issues). Prompt changes after the runs (example choice, flow and range guidance, units,
 integral windows, fallbacks for history reads) are not yet measured live.
+
+## 3.0: the interview and page (phase 9)
+
+**Interview flavors.** Every interview has a flavor, stored in
+`flowsim_interviews.flavor` (added on first use; rows from before 3.0 are NULL and read
+as `plant`):
+
+| Flavor | Started by | Tools | System prompt |
+| --- | --- | --- | --- |
+| `plant` (2.0) | interviews stored before 3.0; the CLI probe | record_audience (library vocabulary), find_storylines, compose_model, preview_plant, plant tools | `InterviewPrompt.Build` (storyline library) |
+| `design` (3.0) | **+ New plant**, "Start from this" | record_audience (free-text industry plus a suggested `industryCategory`, free-text roles, `documents`, history 1-60 days), design_plant, preview_plant, list_saved_designs, plant tools | `InterviewPrompt.BuildDesign` (no library) |
+
+The flavor never changes, so a 2.0 plant keeps its 2.0 interview for questions, stop
+and start, changes and rebuilds. In a design interview `find_storylines` and
+`compose_model` answer `tool.not_in_design_interview`. `WebServices.NewInterviewFlavor`
+is `design`; the 2.0 web tests set `plant`.
+
+**The 3.0 prompt** asks for the needs first (industry and process, site and equipment
+names, audience and pains, systems, days of history, the stories wanted including red
+herrings and hidden causes, what attached files show), records them, confirms the plan
+in plain words, then calls `design_plant` once. It must report the review's verdict and
+every remaining finding honestly, call `preview_plant`, and send the user to Review
+plan. Changes call `design_plant` with `based_on_design` (the current design) and
+`change_stages` naming only the stages the change touches. After approval the first
+message carries `DesignChangeFacts` (keep the name, base on the running design, the
+rebuild deletes current data). An interview started from a saved design carries
+`BasedOnFacts`.
+
+**Approval and rebuild.** `POST /api/interviews/{id}/approve` on a design draft loads it
+with `DesignLoader` at the anchor fixed now and admits a `DesignRuntimeModel` (engine
+`design`): the same order and rollback as 2.0 (create the plant's own Dataset, refuse a
+name some Dataset already has, admit, delete the new Dataset again if admission fails,
+mark the interview approved, register, host). Then the design is marked `approved` and
+the interview's other ready or approved designs `superseded` (a store failure there is
+logged as `design.status_update_failed`, never undoing the approval). A changed design
+in an approved interview rebuilds the plant in place with the same double confirmation
+(`replaceExisting: true` after the second step) and the same steps as 2.0 (stop, empty
+the Dataset, drop its tables, admit, start); `approve.unchanged` refuses the design that
+already runs. The response has `engine: "design"`, `tagRoot: null` (3.0 tags keep the
+design's own `Area.Equipment.Measurement` names) and `tagCount`.
+
+**Endpoints.**
+
+| Endpoint | What it returns |
+| --- | --- |
+| `POST /api/interviews` | a new interview of `NewInterviewFlavor`; with `{ "basedOn": "<design id>" }` a design interview that starts from that saved design (`needs.basedOn`; a finished design is also the draft, so it can be previewed as it is). Errors: `interview.invalid_based_on` (400), `design.not_found` (404), `designs.unavailable` (503) |
+| `GET /api/interviews/{id}` | adds `flavor`, `previewKind` (`plant` or `design`), `design` (the newest design of the interview: `id, version, status, running, verdict, stages: [{stage, number, title, status, attempts}]` with a sixth `review` chip, `review { round, rounds, verdict, reviewerVerdict, summary, findings }`), `plan` (built from a design draft) and `basedOn` |
+| `GET /api/designs?q=` | saved designs, newest first (at most 100): `id, simulation, version, status, createdUtc, industry, interviewId, basedOn` |
+| `GET /api/designs/{id}` | the design with its stage chips, every stage call (`sequence, stage, attempt, started, finished, accepted, errors`), every review round with its findings, and its `plan` |
+
+Stage chip status: `pending`, `running` (the first stage without a call while the design
+is drafting), `repairing`, `accepted`, `kept` (reused from the design it was based on) or
+`failed`; `attempts` counts model calls (kept and amended rows are not calls). The plan
+(`DesignPlanView.Plan`) lists the site, areas with their equipment and states, the flow
+(each buffer's upstream and downstream equipment), the domain tables with columns and
+units plus the shared core tables, tags grouped by equipment with units, ranges and
+sample periods, quality checks, KPIs and stories with their moments in UTC. Every word
+comes from the design.
+
+The Gage kit (`/api/interviews/{id}/gage/*`) answers `gage.design_not_supported` for a
+design draft, the plant downloads (demo guide, Connect spec, Atlas starter, Gage kit)
+answer `plant.design_downloads_unavailable` for a design plant, and the plant browser
+answers `browse.design_plant_unsupported` (409) for a design plant: those views are
+built from the design in Phase 10. `describe_plant` describes a design plant's site,
+areas, equipment, tables and tag count.
+
+**Long turns.** A design takes 10 to 30 minutes inside one turn. Nothing times out: the
+turn runs in the background and is stored whatever happens to the request; the event
+stream sends a `: keep-alive` comment every 15 seconds; a reload shows the stored stage
+chips while `busy` and asks again every 5 seconds until the turn ends. If the container
+stops mid-design, the interrupted turn is continued on the next message like any other
+turn, which runs design_plant again from its stored input (a new design version); the
+interrupted design's stored stages stay readable in Designs. Known gap: that rerun does
+not reuse the interrupted stages.
+
+**The page.** In a design interview the chat shows one progress card while
+design_plant runs: the five stage chips (waiting, running, repairing, done, kept,
+failed, with the number of calls) and the realism review chip (pass or revise, with
+rounds). Review plan shows the plant design: site, the realism review's verdict and
+findings (blocking or minor chips, with section, path and fix), areas and process flow,
+equipment and states, stories with their moments, tables with columns, tags by
+equipment, quality checks and KPIs, then the preview (KPIs, utilization and downtime per
+area, rows per table, tags out of range, story moments, run-time issues). The Approve
+confirmation lists the Dataset, tables and tag count. **Designs** (left menu under
+Plants) lists every saved design with its status and industry; **View** opens its
+stages, reviews and plan, and **Start from this** opens a new design interview with it
+as the base. Timebase tokens, light and dark themes, and phone width as the rest of the
+page.
+
+**Vocabulary.** The tables stage prompt asks for tables named the way the industry's own
+system names the record and for held product in the industry's words (heat_holds,
+batch_deviations, quality_holds); a service plant such as a data hall has no table for
+held product (a Phase 8 data-center review flagged a generic `holds` table).
 
 ## 3.0 engine
 

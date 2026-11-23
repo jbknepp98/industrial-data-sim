@@ -9,6 +9,18 @@ public sealed class WebServices
 {
     public required InterviewLibrary Library { get; init; }
     public required IInterviewStore Interviews { get; init; }
+    /// <summary>
+    /// Every design stage, review and version (flowsim_designs …): design_plant writes them,
+    /// the Designs view and "Start from this" read them. Null: no 3.0 designs (tests of the
+    /// 2.0 flows); design_plant then answers that it needs the database.
+    /// </summary>
+    public IDesignStore? Designs { get; init; }
+    /// <summary>
+    /// The flavor of an interview + New plant starts: the 3.0 design interview (owner
+    /// decision 8). Existing interviews keep the flavor they were created with, so 2.0
+    /// plants keep their own interview. Tests of the 2.0 flows set plant.
+    /// </summary>
+    public string NewInterviewFlavor { get; init; } = InterviewFlavors.Design;
     public required PlantStore Plants { get; init; }
     public required IWebPlantRegistry Registry { get; init; }
     /// <summary>The model behind interviews; throws a gage.* RuntimeFailure when Gage is not configured.</summary>

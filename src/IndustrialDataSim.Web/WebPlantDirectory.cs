@@ -24,6 +24,26 @@ public sealed class WebPlantDirectory(WebServices services, PlantHostingService 
         var registration = PagePlants.Find(services, simulation);
         if (registration is null) return null;
         var summary = Summary(registration, services.Registry.Find(simulation));
+        summary["engine"] = registration.Engine;
+        if (registration.Engine == Runtime.PlantEngines.Design)
+        {
+            // A 3.0 plant: its areas, equipment and tables from the stored design.
+            var design = IndustrialDataSim.Core.Design.DesignLoader.Load(registration.ModelJson, registration.AnchorUtc).Design;
+            if (design is not null)
+            {
+                var runtime = new Runtime.DesignRuntimeModel(design);
+                summary["site"] = design.Site.Name;
+                summary["industry"] = design.Site.Industry;
+                summary["tables"] = new JsonArray(runtime.Tables.Select(t => (JsonNode)(runtime.TablePrefix + t.Purpose)).ToArray());
+                summary["tags"] = design.Signals.Count;
+                summary["areas"] = new JsonArray(design.Areas.Select(a => (JsonNode)new JsonObject
+                {
+                    ["id"] = a.Id, ["name"] = a.Name,
+                    ["equipment"] = new JsonArray(design.Assets.Where(x => x.Area == a.Id).Select(x => (JsonNode)$"{x.Id} {x.Name}").ToArray())
+                }).ToArray());
+            }
+            return summary;
+        }
         var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
         if (loaded.Model is { } model)
         {

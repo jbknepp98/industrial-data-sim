@@ -72,7 +72,8 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 // a tab closes with its ×, and the last open tab stays.
 const VIEWS = {
   interview: { title: 'Interview', icon: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
-  plants: { title: 'Plants', icon: '<path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/>' }
+  plants: { title: 'Plants', icon: '<path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/>' },
+  designs: { title: 'Designs', icon: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>' }
 };
 // A plant opened from the Plants list gets its own tab, "plant:<name>", like an
 // item opened in the other Timebase apps; several can be open at once. Each plant
@@ -136,11 +137,13 @@ function showTab(name, section, table) {
   writeHash();
   clearInterval(plantsTimer);
   if (view === 'plants') { loadPlants(); plantsTimer = setInterval(loadPlants, 5000); }
+  if (view === 'designs') loadDesigns();
 }
 /** Opens a plant in its own tab, or focuses the tab it already has. */
 function openPlant(name, section, table) { showTab(PLANT_TAB + name, section, table); }
 $('tab-interview').addEventListener('click', () => showTab('interview'));
 $('tab-plants').addEventListener('click', () => showTab('plants'));
+$('tab-designs').addEventListener('click', () => { showDesignList(); showTab('designs'); });
 
 function applySidebar(collapsed) {
   document.body.classList.toggle('collapsed', collapsed);
@@ -247,9 +250,9 @@ $('dock-review').addEventListener('click', () => setStep('review'));
 $('dock-back').addEventListener('click', () => setStep('chat'));
 function renderSteps() { setStep(step); }
 
-async function startInterview() {
+async function startInterview(basedOn) {
   try {
-    interview = await api('POST', '/api/interviews');
+    interview = await api('POST', '/api/interviews', basedOn ? { basedOn } : undefined);
     setInterviewId(interview.id);
     renderedPreviewKey = null;
     renderInterview();
@@ -339,7 +342,9 @@ function renderMessages(items, problem) {
   const box = $('messages');
   box.innerHTML = '';
   if (!items.length) {
-    box.innerHTML = `<div class="empty-chat"><b>Who is the demo for?</b><span>Describe the audience (industry, roles in the room), what costs them the most, and the systems they run. The interviewer picks storylines from 43 customer conversations and builds a small simulated plant for you to preview.</span></div>`;
+    box.innerHTML = interview?.flavor === 'design'
+      ? `<div class="empty-chat"><b>What plant should the demo show, and to whom?</b><span>Describe the site (industry, process, main equipment and its names), who will watch, what costs them the most, the systems they run and the story the data should tell. Attach an equipment list or layout if you have one. The interviewer confirms the plan with you, then designs the plant in five checked stages and has it reviewed for realism (10 to 30 minutes).</span></div>`
+      : `<div class="empty-chat"><b>Who is the demo for?</b><span>Describe the audience (industry, roles in the room), what costs them the most, and the systems they run. The interviewer picks storylines from 43 customer conversations and builds a small simulated plant for you to preview.</span></div>`;
   }
   for (const item of items) box.appendChild(messageElement(item));
   if (problem) box.appendChild(messageElement({ role: 'notice', text: problem, bad: true }));
@@ -361,7 +366,7 @@ function renderDockText() {
   const rebuild = !!interview.approval.replaces;
   $('approve-sub').innerHTML = `<code>${esc(name)}</code> · ` + (rebuild
     ? (step === 'review' ? 'Approving deletes its current data and rebuilds it from this plan.' : 'The interviewer has a changed plan. Review it before you rebuild.')
-    : (step === 'review' ? 'Check the storylines and the preview. Nothing is written until you approve.' : 'The interviewer has a plan. Review it before you approve.'));
+    : (step === 'review' ? (interview.flavor === 'design' ? 'Check the design, the review findings and the preview. Nothing is written until you approve.' : 'Check the storylines and the preview. Nothing is written until you approve.') : 'The interviewer has a plan. Review it before you approve.'));
 }
 
 function updateComposer() {
@@ -370,11 +375,13 @@ function updateComposer() {
   // An approved interview stays open: messages there change its plant.
   const blocked = !gageOk;
   const uploading = pendingFiles.some(f => f.state === 'uploading');
-  $('send').disabled = sending || blocked || !interviewId || uploading;
+  // After a reload the interviewer may still be working (a design takes many minutes): wait for it.
+  const working = sending || !!interview?.busy;
+  $('send').disabled = working || blocked || !interviewId || uploading;
   $('input').disabled = blocked;
   $('attach').disabled = blocked || !interviewId;
   $('composer-hint').textContent = blocked ? 'Stopped until Pulse can reach a model (see the banner above).'
-    : sending ? 'The interviewer is working…' : 'Enter sends · Shift+Enter for a new line';
+    : working ? 'The interviewer is working…' : 'Enter sends · Shift+Enter for a new line';
 }
 
 // ---------------- rendering: side panel ----------------
@@ -386,7 +393,15 @@ function renderInterview() {
     $('plant-context').textContent = `Plant: ${plant}`;
     $('plant-context').title = `This interview built ${plant}. Changes you approve here rebuild it.`;
   }
+  const design = interview.flavor === 'design';
+  $('storylines-card').hidden = design;
+  $('input').placeholder = design ? 'Describe the plant, the audience and what costs them the most…' : 'Tell the interviewer who will watch the demo and what costs them the most…';
+  $('interview-intro').textContent = design
+    ? 'Tell the interviewer what the demo must show and to whom. It designs a plant of your industry in five checked stages, has it reviewed for realism, previews it, and builds it once you approve.'
+    : 'Tell the interviewer who will watch the demo and what costs them the most. It picks storylines, previews a matching plant, and builds it once you approve.';
   renderMessages(interview.messages);
+  renderDesignProgressFromView();
+  renderPlan();
   renderStorylines();
   renderNeeds();
   renderApproval();
@@ -440,7 +455,9 @@ function renderApproval() {
   if (!approval.valid) {
     $('approve-open').disabled = true;
     $('approve-error').hidden = false;
-    $('approve-error').textContent = 'The draft no longer validates at the current time. Ask the interviewer to compose and preview it again.';
+    $('approve-error').textContent = interview.flavor === 'design'
+      ? 'The design no longer validates at the current time. Ask the interviewer to run the design again from this one, then preview it.'
+      : 'The draft no longer validates at the current time. Ask the interviewer to compose and preview it again.';
     return;
   }
   $('approve-open').disabled = false;
@@ -453,7 +470,9 @@ function renderApproval() {
       : approval.newDataset
       ? `<code>${esc(approval.dataset)}</code> <span class="muted">new, created on approval, purge age ${esc(approval.datasetPurgeAgeDays)} days</span>`
       : approval.dataset ? `<code>${esc(approval.dataset)}</code>` : '<span class="muted">none: rows only, no Historian configured</span>'],
-    ['Tag root', `<code>${esc(approval.tagRoot)}</code>`],
+    approval.engine === 'design'
+      ? ['Tags', `${num(approval.tagCount)} tags named by the design (Area.Equipment.Measurement)`]
+      : ['Tag root', `<code>${esc(approval.tagRoot)}</code>`],
     ['Tables', `${approval.tables.length} tables named <code>${esc(approval.tablePrefix)}…</code> in flow_data_sim`]
   ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   $('approve-tables-summary').textContent = `The ${approval.tables.length} tables`;
@@ -538,8 +557,16 @@ $('approve-yes').addEventListener('click', async () => {
 function renderPreview() {
   const preview = interview?.preview;
   $('preview-section').hidden = !preview;
-  $('gage-kit').hidden = !preview;
+  $('gage-kit').hidden = !preview || interview.previewKind === 'design';
   if (!preview) { renderedPreviewKey = null; return; }
+  // A 3.0 design preview has its own shape (tables, tags, areas, KPIs, story moments).
+  if (interview.previewKind === 'design') {
+    const key = interview.id + 'design' + preview.endUtc;
+    if (key === renderedPreviewKey) return;
+    renderedPreviewKey = key;
+    $('preview').innerHTML = designPreviewHtml(preview);
+    return;
+  }
   const key = interview.id + preview.anchorUtc + preview.changeCount;
   if (key === renderedPreviewKey) return;
   renderedPreviewKey = key;
@@ -603,7 +630,8 @@ function renderLive() {
   if (!name) return;
   $('live-title').textContent = name;
   const base = `/api/plants/${encodeURIComponent(name)}`;
-  $('live-downloads').innerHTML = plantFiles(base);
+  // 3.0 designed plants get their demo guide and Gage briefs with the downstream views (a later version).
+  $('live-downloads').innerHTML = interview.flavor === 'design' ? '' : plantFiles(base);
   const refresh = async () => {
     try {
       const data = await api('GET', '/api/plants');
@@ -614,7 +642,7 @@ function renderLive() {
         ['Status', `<span class="badge ${esc(shownState(h.state))}">${esc(stateLabel(h.state))}</span>${h.message ? ` <span class="muted">${esc(h.message)}</span>` : ''}`],
         ['Delivered through', esc(fmtTime(h.throughUtc || plant.tagCursorUtc))],
         ['Rows · tag points', `${num(h.rowsApplied)} · ${num(h.pointsPublished)} this run`],
-        ['Tag root', `<code>${esc(name)}</code>`],
+        interview.flavor === 'design' ? ['Tags', 'named by the design'] : ['Tag root', `<code>${esc(name)}</code>`],
         ['Tables', `<code>${esc(plant.tablePrefix)}…</code>`],
         ['Dataset', `<code>${esc(plant.dataset || '—')}</code>`]
       ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
@@ -656,6 +684,7 @@ async function send(text, attachments = []) {
         if (!name || !dataLine) continue;
         const data = JSON.parse(dataLine);
         if (name === 'tool_activity') { finishChip(); chip = append({ role: 'tool', text: data.text }); chip.classList.add('running'); }
+        else if (name === 'design_progress') { onDesignProgress(data.data); }
         else if (name === 'assistant_text') { finishChip(); append({ role: 'assistant', text: data.text }); }
         else if (name === 'preview_ready') { finishChip(); }
         else if (name === 'stopped') { finishChip(); append({ role: 'notice', text: data.text, bad: true }); if (data.code?.startsWith('gage.')) showGage({ ok: false, state: 'stopped', code: data.code, message: data.text, checkedUtc: new Date().toISOString() }); }
@@ -668,6 +697,7 @@ async function send(text, attachments = []) {
   } finally {
     finishChip();
     sending = false;
+    liveProgress = null;
     await loadInterview(); // the stored state is the truth: cards, preview, approval
   }
   if (interview?.handoff) await followHandoff();
@@ -1588,6 +1618,231 @@ let searchTimer = null;
 function search() { clearTimeout(searchTimer); browse.grid.q = $('grid-search').value.trim(); browse.grid.page = 1; loadRows(); }
 $('grid-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 300); });
 $('grid-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+
+
+// ---------------- 3.0 designs: progress, the plan, the Designs view ----------------
+// A design runs 10 to 30 minutes inside one interviewer turn. While it runs, the
+// chat shows one progress card: the five stages as chips, then the realism review.
+// Live events (design_progress) update it; after a reload the stored stages do, and
+// the page asks again every 5 seconds until the turn is over.
+
+const DESIGN_STAGES = [
+  { stage: 'outline', title: 'Outline' }, { stage: 'assets', title: 'Assets and flows' }, { stage: 'tables', title: 'Tables and lifecycles' },
+  { stage: 'signals', title: 'Signals and quality' }, { stage: 'stories', title: 'Stories' }, { stage: 'review', title: 'Realism review' }
+];
+const CHIP_LABEL = { pending: 'waiting', running: 'running', repairing: 'repairing', accepted: 'done', kept: 'kept', failed: 'failed', pass: 'pass', revise: 'revise' };
+let liveProgress = null;   // { designId, chips: { stage: { status, attempts } }, text, started }
+let busyTimer = null;
+
+function progressHtml(chips, text, status) {
+  const items = DESIGN_STAGES.map((d, i) => {
+    const c = chips[d.stage] || { status: 'pending', attempts: 0 };
+    const tries = d.stage !== 'review' && c.attempts > 1 ? ` · ${c.attempts} calls` : d.stage === 'review' && c.attempts > 1 ? ` · ${c.attempts} rounds` : '';
+    return `<li class="stage-chip ${esc(c.status)}"><span class="stage-n">${i < 5 ? i + 1 : '✓'}</span><span class="stage-title">${esc(d.title)}</span><span class="stage-state">${esc(CHIP_LABEL[c.status] || c.status)}${tries}</span></li>`;
+  }).join('');
+  return `<div class="design-progress-head"><b>${status === 'ready' ? 'Design ready' : status === 'failed' ? 'Design stopped' : 'Designing the plant'}</b><span class="muted">${esc(text || '')}</span></div><ol class="stage-chips">${items}</ol>`;
+}
+
+function progressElement() {
+  let el = $('messages').querySelector('.design-progress');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'design-progress';
+    el.setAttribute('role', 'status');
+    $('messages').querySelector('.empty-chat')?.remove();
+    $('messages').appendChild(el);
+  }
+  return el;
+}
+
+/** One design_progress event: design.stage (started|repairing|accepted|kept|failed), design.review (started|pass|revise|failed), design.done (ready|failed). */
+function onDesignProgress(d) {
+  if (!d) return;
+  if (!liveProgress || liveProgress.designId !== d.designId) liveProgress = { designId: d.designId, chips: {}, text: '', status: null, started: Date.now() };
+  const chips = liveProgress.chips;
+  if (d.event === 'design.stage') {
+    const status = { started: 'running', repairing: 'repairing', accepted: 'accepted', kept: 'kept', failed: 'failed' }[d.status] || d.status;
+    chips[d.stage] = { status, attempts: Math.max(chips[d.stage]?.attempts || 0, d.attempt || 0) };
+  } else if (d.event === 'design.review') {
+    // A revise sends findings back to their stages, which then run again.
+    chips.review = { status: d.status === 'started' ? 'running' : d.status, attempts: d.attempt || 1 };
+  } else if (d.event === 'design.done') {
+    liveProgress.status = d.status;
+  }
+  liveProgress.text = d.text;
+  const box = $('messages');
+  progressElement().innerHTML = progressHtml(chips, d.text + elapsedText(liveProgress.started), liveProgress.status);
+  box.scrollTop = box.scrollHeight;
+}
+function elapsedText(started) {
+  const minutes = Math.floor((Date.now() - started) / 60000);
+  return minutes >= 1 ? ` · ${minutes} min so far` : '';
+}
+
+/** After a reload: the running design's stored stages, polled until the turn is over. */
+function renderDesignProgressFromView() {
+  clearTimeout(busyTimer);
+  const d = interview?.design;
+  if (interview?.busy && !sending) {
+    if (d?.running) {
+      const chips = {};
+      for (const c of d.stages || []) chips[c.stage] = { status: c.status, attempts: c.attempts };
+      progressElement().innerHTML = progressHtml(chips, `Version ${d.version} of ${d.simulation} · the page checks again every 5 seconds.`, null);
+      $('messages').scrollTop = $('messages').scrollHeight;
+    }
+    busyTimer = setTimeout(() => { if (!sending) loadInterview(); }, 5000);
+  }
+}
+
+// ----- the plan of a design (Review plan) -----
+
+const SEVERITY = { blocking: 'blocking', minor: 'minor' };
+const round1 = n => n == null ? '—' : Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
+
+function findingsHtml(review) {
+  if (!review) return '<p class="muted">Not reviewed yet.</p>';
+  const findings = review.findings || [];
+  const verdict = review.verdict === 'pass' ? 'Passed the realism review' : 'The reviewer still flags these';
+  return `<p><span class="badge verdict ${esc(review.verdict)}">${esc(review.verdict)}</span> <b>${esc(verdict)}</b> <span class="muted">(round ${esc(review.round)} of ${esc(review.rounds)})</span></p>
+    ${review.summary ? `<p class="muted">${esc(review.summary)}</p>` : ''}
+    ${findings.length ? `<ul class="findings">${findings.map(f => `<li><span class="badge sev ${esc(SEVERITY[f.severity] || 'minor')}">${esc(f.severity)}</span> <span class="finding-where">${esc(f.section || '')}${f.path ? ` <code>${esc(f.path)}</code>` : ''}</span><div>${esc(f.problem)}</div>${f.fix ? `<div class="muted">Fix: ${esc(f.fix)}</div>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No findings.</p>'}
+    ${review.omittedFindings ? `<p class="muted">${esc(review.omittedFindings)} more findings are stored with the design.</p>` : ''}`;
+}
+
+function flowHtml(plan) {
+  // Areas in design order; buffers say what moves from which equipment to which.
+  const areas = plan.areas.map(a => `<div class="flow-area"><b>${esc(a.name)}</b><span class="muted">${esc(a.process)} · ${a.assets.length} assets</span></div>`).join('<span class="flow-arrow" aria-hidden="true">→</span>');
+  const flows = plan.flows.length
+    ? `<ul class="flow-buffers">${plan.flows.map(f => `<li>${f.from.map(x => esc(x.name)).join(', ') || 'supply'} <span class="flow-arrow" aria-hidden="true">→</span> <code>${esc(f.buffer)}</code> <span class="muted">${esc(f.material)}, up to ${round1(f.capacity)}</span> <span class="flow-arrow" aria-hidden="true">→</span> ${f.to.map(x => esc(x.name)).join(', ') || 'out'}</li>`).join('')}</ul>`
+    : '<p class="muted">No material flows between areas: the equipment runs on its states and signals.</p>';
+  return `<div class="flow-areas">${areas}</div>${flows}`;
+}
+
+function planSections(plan) {
+  const assets = plan.areas.map(a => `<div class="plan-area"><div class="eyebrow">${esc(a.name)}</div><ul class="asset-list">${a.assets.map(x => `<li><b>${esc(x.name)}</b> <code>${esc(x.id)}</code> <span class="muted">${esc(x.type)}</span><div class="state-list">${x.states.map(st => `<span class="state ${esc(st.category)}" title="${esc(st.category)}">${esc(st.id)}</span>`).join('')}</div></li>`).join('')}</ul></div>`).join('');
+  const tables = plan.tables.map(t => `<details class="plan-table"><summary><code>${esc(t.name)}</code> <span class="muted">${esc(t.description)} · ${t.columns.length} columns</span></summary><table class="cols"><thead><tr><th>Column</th><th>Type</th><th>Meaning</th></tr></thead><tbody>${t.columns.map(c => `<tr><td><code>${esc(c.name)}</code>${c.name === t.key ? ' <span class="badge">key</span>' : ''}</td><td>${esc(c.type)}${c.unit ? ` (${esc(c.unit)})` : ''}</td><td>${esc(c.description)}</td></tr>`).join('')}</tbody></table></details>`).join('');
+  const tags = plan.tagGroups.map(g => `<details class="plan-table"><summary><b>${esc(g.name)}</b> <span class="muted">${g.tags.length} tags</span></summary><table class="cols"><thead><tr><th>Tag</th><th>Unit</th><th>Range</th><th>Every</th></tr></thead><tbody>${g.tags.map(t => `<tr><td><code>${esc(t.tag)}</code><div class="muted">${esc(t.name)}</div></td><td>${esc(t.unit || t.type)}</td><td>${t.minimum == null ? '—' : `${round1(t.minimum)} to ${round1(t.maximum)}`}</td><td>${esc(seconds(t.sampleSeconds))}</td></tr>`).join('')}</tbody></table></details>`).join('');
+  const stories = plan.stories.map(st => `<div class="story"><div class="story-head"><b>${esc(st.title)}</b></div><span>${esc(st.pitch)}</span><span class="muted">For: ${esc(st.audienceLink)}</span><ol class="moments">${st.moments.map(m => `<li><span class="moment-time">${esc(fmtTime(m.atUtc))}</span> <span class="badge kind">${esc(m.kind.replace('_', ' '))}</span> <code>${esc(m.target)}</code>${m.reveals ? `<div class="muted">${esc(m.reveals)}</div>` : ''}</li>`).join('')}</ol></div>`).join('');
+  const quality = plan.quality.length ? `<ul class="plain">${plan.quality.map(q => `<li><b>${esc(q.name)}</b> <span class="muted">${q.parameters.map(esc).join(' · ')}${q.holdTable ? ` → <code>${esc(q.holdTable)}</code>` : ''}</span></li>`).join('')}</ul>` : '<p class="muted">No quality checks.</p>';
+  return { assets, tables, tags, stories, quality };
+}
+function seconds(n) { return n >= 3600 ? `${round1(n / 3600)} h` : n >= 60 ? `${round1(n / 60)} min` : `${round1(n)} s`; }
+
+/** The whole plan as cards: what the design is, the review, the flow, equipment, tables, tags, stories. */
+function planHtml(plan, design) {
+  const parts = planSections(plan);
+  const status = design ? `<span class="badge ${esc(design.status)}">${esc(design.status)}</span>` : '';
+  return `
+  <section class="card plan-wide"><div class="eyebrow">Plant design</div>
+    <div class="story-head"><h2>${esc(plan.site.name)}</h2>${status}</div>
+    <p class="muted">${esc(plan.site.industry)} · <code>${esc(plan.simulation)}</code> · ${round1(plan.backfillDays)} days of history from ${esc(fmtTime(plan.historyStartsUtc))}${design ? ` · version ${esc(design.version)}` : ''}</p>
+    <p>${esc(plan.site.description)}</p>
+  </section>
+  ${design ? `<section class="card plan-wide"><div class="eyebrow">Realism review</div>${findingsHtml(design.review)}</section>` : ''}
+  <section class="card plan-wide"><div class="eyebrow">Areas and process flow</div>${flowHtml(plan)}</section>
+  <section class="card"><div class="eyebrow">Equipment and states</div>${parts.assets}</section>
+  <section class="card"><div class="eyebrow">Stories</div><div class="stories">${parts.stories || '<p class="muted">No stories.</p>'}</div></section>
+  <section class="card"><div class="eyebrow">Tables (${plan.tables.length} of its own, ${plan.coreTables.length} shared)</div>${parts.tables}<p class="muted">Shared tables every plant has: ${plan.coreTables.map(t => `<code>${esc(t)}</code>`).join(', ')}</p></section>
+  <section class="card"><div class="eyebrow">Tags (${esc(plan.tagCount)}) by equipment</div>${parts.tags}</section>
+  <section class="card"><div class="eyebrow">Quality checks and KPIs</div>${parts.quality}${plan.kpis.length ? `<p class="muted">KPIs: ${plan.kpis.map(k => `${esc(k.name)}${k.unit ? ` (${esc(k.unit)})` : ''}`).join(' · ')}</p>` : ''}</section>`;
+}
+
+function renderPlan() {
+  const plan = interview?.plan;
+  const box = $('design-plan');
+  box.hidden = !plan && !interview?.basedOn;
+  if (!plan) {
+    box.innerHTML = interview?.basedOn ? `<section class="card plan-wide"><div class="eyebrow">Started from a saved design</div><p><code>${esc(interview.basedOn.simulation)}</code> version ${esc(interview.basedOn.version)} (${esc(interview.basedOn.status)}). Tell the interviewer what to change.</p></section>` : '';
+    return;
+  }
+  box.innerHTML = planHtml(plan, interview.design && interview.design.status !== 'failed' ? interview.design : null);
+}
+
+/** The 3.0 preview report: numbers per area, KPIs, rows per table, tags out of range, story moments, issues. */
+function designPreviewHtml(p) {
+  const areas = (p.areas || []).map(a => `<tr><td>${esc(a.name)}</td><td>${round1(a.utilizationPercent)} %</td><td>${round1(a.unplannedDowntimeHours)} h</td><td>${round1(a.plannedDowntimeHours)} h</td><td>${num(a.failures)}</td></tr>`).join('');
+  const kpis = (p.kpis || []).map(k => `<div class="sum-kpi"><b>${k.value == null ? '—' : esc(round1(k.value))}</b><span>${esc(k.name)}</span><small>${k.value == null ? esc(k.problem || '') : esc(k.unit || '')}</small></div>`).join('');
+  const tables = (p.tables || []).filter(t => t.rows > 0).map(t => `<tr><td><code>${esc(t.name)}</code>${t.core ? '' : ' <span class="badge">own</span>'}</td><td>${num(t.rows)}</td><td>${num(t.inserts)}</td><td>${num(t.updates)}</td></tr>`).join('');
+  const out = (p.tags || []).filter(t => t.outOfRange > 0);
+  const moments = (p.moments || []).map(m => `<li><span class="moment-time">${esc(fmtTime(m.happenedUtc || m.plannedUtc))}</span> <b>${esc(m.story)}</b> · ${esc(m.event)}: ${esc(m.description)}</li>`).join('');
+  return `<div class="design-preview">
+    <p class="muted">${esc(p.site)} · ${esc(fmtTime(p.startUtc))} to ${esc(fmtTime(p.endUtc))} · ${num((p.tags || []).length)} tags</p>
+    ${kpis ? `<div class="sum-kpis">${kpis}</div>` : ''}
+    <h3>Areas</h3><div class="grid-wrap"><table class="cols"><thead><tr><th>Area</th><th>Running</th><th>Unplanned down</th><th>Planned down</th><th>Failures</th></tr></thead><tbody>${areas}</tbody></table></div>
+    <h3>Rows written</h3><div class="grid-wrap"><table class="cols"><thead><tr><th>Table</th><th>Rows</th><th>Inserts</th><th>Updates</th></tr></thead><tbody>${tables}</tbody></table></div>
+    <h3>Tags out of range</h3>${out.length ? `<ul class="plain">${out.map(t => `<li><code>${esc(t.tag)}</code> ${num(t.outOfRange)} of ${num(t.checked)} samples outside ${round1(t.rangeMinimum)} to ${round1(t.rangeMaximum)} ${esc(t.unit)}</li>`).join('')}</ul>` : '<p class="muted">None: every checked sample stayed in its range.</p>'}
+    <h3>Story moments</h3>${moments ? `<ol class="moments">${moments}</ol>` : '<p class="muted">None in this window.</p>'}
+    ${(p.issues || []).length ? `<h3>Run-time issues</h3><ul class="plain">${p.issues.slice(0, 10).map(i => `<li><code>${esc(i.code)}</code> ${esc(i.path)}: ${esc(i.message)}</li>`).join('')}</ul>` : ''}
+  </div>`;
+}
+
+// ----- the Designs view -----
+
+let designsData = null, openDesignId = null;
+async function loadDesigns() {
+  try {
+    const data = await api('GET', '/api/designs');
+    $('designs-error').hidden = true;
+    designsData = data.designs;
+    renderDesigns();
+  } catch (e) {
+    $('designs-error').hidden = false;
+    $('designs-error').textContent = e.message + (e.code ? ` (${e.code})` : '');
+  }
+}
+function renderDesigns() {
+  if (!designsData) return;
+  const filter = $('design-filter').value.trim().toLowerCase();
+  const shown = designsData.filter(d => !filter || d.simulation.toLowerCase().includes(filter) || (d.industry || '').toLowerCase().includes(filter));
+  $('designs').innerHTML = shown.length ? shown.map(d => `<div class="list-row design-row">
+      <button type="button" class="row-head" data-design="${esc(d.id)}" title="View ${esc(d.simulation)} version ${esc(d.version)}">
+        <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        <span class="row-name">${esc(d.simulation)} <span class="muted">v${esc(d.version)}</span></span>
+        <span class="metrics">${metric('Status', `<span class="badge ${esc(d.status)}">${esc(d.status)}</span>`)}${metric('Industry', esc(d.industry || '—'))}${metric('Created', esc(fmtTime(d.createdUtc)))}</span>
+      </button>
+      <div class="row-actions"><button type="button" data-view="${esc(d.id)}">View</button><button type="button" class="primary" data-start="${esc(d.id)}">Start from this</button></div>
+    </div>`).join('')
+    : `<p class="list-empty">${designsData.length ? 'No design matches the filter.' : 'No designs yet. Click New plant at the top: the interviewer designs one with you.'}</p>`;
+}
+$('design-filter').addEventListener('input', renderDesigns);
+$('designs').addEventListener('click', e => {
+  const start = e.target.closest('[data-start]');
+  if (start) return startFromDesign(start.dataset.start);
+  const view = e.target.closest('[data-view], [data-design]');
+  if (view) openDesign(view.dataset.view || view.dataset.design);
+});
+function showDesignList() { openDesignId = null; $('design-detail').hidden = true; $('designs-overview').hidden = false; }
+$('design-back').addEventListener('click', () => { showDesignList(); renderDesigns(); });
+async function openDesign(id) {
+  openDesignId = id;
+  $('designs-overview').hidden = true; $('design-detail').hidden = false;
+  $('design-name').textContent = 'Loading…'; $('design-sub').textContent = ''; $('design-detail-plan').innerHTML = '';
+  window.scrollTo({ top: 0 });
+  try {
+    const d = await api('GET', `/api/designs/${id}`);
+    if (openDesignId !== id) return;
+    $('design-name').textContent = `${d.simulation} · version ${d.version}`;
+    $('design-badge').className = 'badge ' + d.status; $('design-badge').textContent = d.status;
+    const calls = d.calls || [];
+    $('design-sub').innerHTML = [d.industry ? esc(d.industry) : '', `created ${esc(fmtTime(d.createdUtc))}`, `${calls.length} stage calls, ${(d.reviews || []).length} review rounds`, d.basedOn ? `based on <code>${esc(d.basedOn)}</code>` : ''].filter(Boolean).join(' · ');
+    const chips = {};
+    for (const c of d.stages || []) chips[c.stage] = { status: c.status, attempts: c.attempts };
+    const progress = `<section class="card plan-wide"><div class="eyebrow">Stages</div><div class="design-progress flat">${progressHtml(chips, d.notes ? 'Notes: ' + d.notes : '', d.status === 'failed' ? 'failed' : 'ready')}</div></section>`;
+    $('design-detail-plan').innerHTML = progress + (d.plan ? planHtml(d.plan, d) : `<section class="card plan-wide"><div class="eyebrow">No finished design</div><p>This design stopped before it was complete. Start from it to let the interviewer continue where it stopped.</p></section>`);
+  } catch (e) {
+    $('design-detail-plan').innerHTML = problem(e);
+  }
+}
+$('design-start').addEventListener('click', () => { if (openDesignId) startFromDesign(openDesignId); });
+async function startFromDesign(id) {
+  if (sending) return;
+  setInterviewId(null);
+  $('messages').innerHTML = '';
+  pendingFiles = []; renderPendingFiles();
+  setStep('chat');
+  await startInterview(id);
+  showTab('interview');
+}
 
 // ---------------- start ----------------
 

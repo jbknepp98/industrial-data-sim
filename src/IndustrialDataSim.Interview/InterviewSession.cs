@@ -62,9 +62,10 @@ public sealed class InterviewOptions
     public int MaxTokens { get; init; } = 16000;
     public int MaxUserMessageCharacters { get; init; } = 8000;
     /// <summary>
-    /// Offers the 3.0 design tools (design_plant; preview_plant of a design draft).
-    /// Off by default so existing interviews are unchanged; the 3.0 interview flavor
-    /// (phase 9) turns it on. design_plant also needs a design store.
+    /// Runs every interview as the 3.0 design flavor (<see cref="InterviewFlavors.Design"/>),
+    /// whatever its stored flavor, and makes <see cref="InterviewSession.Start"/> create design
+    /// interviews when no flavor is given. Off by default: the stored flavor decides (the web
+    /// page creates design interviews explicitly). design_plant also needs a design store.
     /// </summary>
     public bool DesignTools { get; init; }
 }
@@ -111,8 +112,10 @@ public sealed class InterviewSession
         this.designs = designs;
         this.options = options ?? new InterviewOptions();
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
-        tools = new InterviewTools(library, this.clock, plants, this.options.DesignTools);
-        systemPrompt = InterviewPrompt.Build(library, plants is not null, this.options.DesignTools);
+        Flavor = this.options.DesignTools ? InterviewFlavors.Design : record.Flavor;
+        bool design = Flavor == InterviewFlavors.Design;
+        tools = new InterviewTools(library, this.clock, plants, design);
+        systemPrompt = design ? InterviewPrompt.BuildDesign(plants is not null) : InterviewPrompt.Build(library, plants is not null);
         status = record.Status;
         State = new InterviewState
         {
@@ -126,6 +129,8 @@ public sealed class InterviewSession
     }
 
     public Guid Id { get; }
+    /// <summary>The interview's flavor: the 2.0 storyline interview or the 3.0 design interview.</summary>
+    public string Flavor { get; }
     public InterviewState State { get; }
     public InterviewUsage TotalUsage { get; private set; }
     public IReadOnlyList<ToolUnion> ToolDefinitions => tools.Definitions;
@@ -138,13 +143,15 @@ public sealed class InterviewSession
     public int UserMessageCount => history.Count(IsTypedUserMessage);
 
     /// <param name="plants">The page's plants, for the existing-plant tools; null (CLI probe, tests) leaves them out.</param>
-    /// <param name="designs">Where design_plant stores designs (with <see cref="InterviewOptions.DesignTools"/>); null leaves design_plant unable to run.</param>
+    /// <param name="designs">Where design_plant stores designs (design interviews); null leaves design_plant unable to run.</param>
+    /// <param name="flavor">The interview's flavor; null: design with <see cref="InterviewOptions.DesignTools"/>, else plant (2.0).</param>
     public static InterviewSession Start(InterviewLibrary library, IInterviewModel model, IInterviewStore store,
-        InterviewOptions? options = null, Func<DateTimeOffset>? clock = null, IPlantDirectory? plants = null, IDesignStore? designs = null)
+        InterviewOptions? options = null, Func<DateTimeOffset>? clock = null, IPlantDirectory? plants = null, IDesignStore? designs = null, string? flavor = null)
     {
         var id = Guid.NewGuid();
         var now = (clock ?? (() => DateTimeOffset.UtcNow))();
-        store.Create(id, now);
+        flavor ??= options?.DesignTools == true ? InterviewFlavors.Design : InterviewFlavors.Plant;
+        if (flavor == InterviewFlavors.Plant) store.Create(id, now); else store.Create(id, now, flavor);
         return new InterviewSession(id, library, model, store, options, clock, store.Load(id)!, plants, designs);
     }
 
@@ -184,10 +191,15 @@ public sealed class InterviewSession
         var content = new JsonArray();
         // The first turn carries the per-session facts, so the system prompt stays identical across sessions.
         if (history.Count == 0) content.Add(TextBlock(InterviewPrompt.SessionFacts(Id, clock())));
+        // An interview started from a saved design ("Start from this") says so once, at its start.
+        if (history.Count == 0 && State.Needs[InterviewState.BasedOnKey] is JsonObject basedOn)
+            content.Add(TextBlock(InterviewPrompt.BasedOnFacts(basedOn)));
         // After approval the conversation continues as a change to the running plant: say so once.
         if (State.LockedSimulation is { } locked && State.Needs[ChangeBriefedKey]?.GetValue<bool>() != true)
         {
-            content.Add(TextBlock(InterviewPrompt.ChangeFacts(locked, clock())));
+            content.Add(TextBlock(Flavor == InterviewFlavors.Design
+                ? InterviewPrompt.DesignChangeFacts(locked, State.Needs[InterviewState.DesignKey]?["id"]?.GetValue<string>(), clock())
+                : InterviewPrompt.ChangeFacts(locked, clock())));
             State.Needs[ChangeBriefedKey] = true;
             // Plants approved before this was recorded: the current draft is what runs.
             if (State.Needs[InterviewState.ApprovedDraftKey] is null && State.DraftModelJson is { } running)

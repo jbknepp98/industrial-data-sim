@@ -87,6 +87,7 @@ public static class WebApp
 
         MapInterviews(app, services, hosting, new WebPlantDirectory(services, hosting));
         MapPlants(app, services, hosting);
+        MapDesigns(app, services);
         MapBrowse(app, services, hosting);
         app.MapGet("/api/health", async (bool? refresh, CancellationToken stop) =>
         {
@@ -152,14 +153,39 @@ public static class WebApp
 
     private static void MapInterviews(WebApplication app, WebServices services, PlantHostingService hosting, IPlantDirectory directory)
     {
-        app.MapPost("/api/interviews", () =>
+        // + New plant: a new interview of the page's flavor (3.0 design). With
+        // {"basedOn": "<design id>"} ("Start from this" on the Designs view) it is a design
+        // interview that starts from that saved design: the design is its draft (when it
+        // finished), and the interviewer is told to change or rename it with design_plant.
+        app.MapPost("/api/interviews", async (HttpContext context) =>
         {
+            JsonObject? body;
+            try { body = await Body(context.Request); } catch (BodyTooLarge) { return TooLarge(); }
+            Guid? basedOn = null;
+            if (body?["basedOn"] is JsonNode basedOnNode)
+            {
+                if (basedOnNode is not JsonValue value || !value.TryGetValue(out string? text) || !Guid.TryParse(text, out var parsed))
+                    return Error(StatusCodes.Status400BadRequest, "interview.invalid_based_on", "basedOn is the id (a UUID) of a saved design, as the Designs view lists it.");
+                basedOn = parsed;
+            }
             try
             {
-                var session = InterviewSession.Start(services.Library, new LazyModel(services), services.Interviews, services.InterviewOptions, services.Clock, directory);
-                services.Log.Write("interview.started", null, new { interviewId = session.Id });
+                DesignRecord? baseDesign = null;
+                if (basedOn is { } designId)
+                {
+                    if (services.Designs is null)
+                        return Error(StatusCodes.Status503ServiceUnavailable, "designs.unavailable", "This page has no design store, so it cannot start from a saved design. Check FLOWSIM_PG_CONNECTION.");
+                    baseDesign = services.Designs.Get(designId);
+                    if (baseDesign is null)
+                        return Error(StatusCodes.Status404NotFound, "design.not_found", "No saved design has this id. Pick one from the Designs view.");
+                }
+                string flavor = baseDesign is null ? services.NewInterviewFlavor : InterviewFlavors.Design;
+                var session = InterviewSession.Start(services.Library, new LazyModel(services), services.Interviews, services.InterviewOptions, services.Clock, directory,
+                    services.Designs, flavor);
+                if (baseDesign is not null) StartFromDesign(services, session.Id, baseDesign);
+                services.Log.Write("interview.started", null, new { interviewId = session.Id, flavor, basedOn });
                 var record = services.Interviews.Load(session.Id)!;
-                return Results.Json(InterviewView.Build(record, services.Library, services.Datasets is not null, services.Dataset, false, services.Clock()), Json, statusCode: StatusCodes.Status201Created);
+                return Results.Json(View(services, record, false), Json, statusCode: StatusCodes.Status201Created);
             }
             catch (RuntimeFailure failure) { return Failure(failure, StatusCodes.Status503ServiceUnavailable); }
         });
@@ -169,7 +195,7 @@ public static class WebApp
             try
             {
                 return services.Interviews.Load(id) is { } record
-                    ? Results.Json(InterviewView.Build(record, services.Library, services.Datasets is not null, services.Dataset, services.Gate.IsBusy(id), services.Clock()), Json)
+                    ? Results.Json(View(services, record, services.Gate.IsBusy(id)), Json)
                     : NotFound();
             }
             catch (RuntimeFailure failure) { return Failure(failure, StatusCodes.Status503ServiceUnavailable); }
@@ -245,7 +271,7 @@ public static class WebApp
                 var record = services.Interviews.Load(id);
                 if (record is null) { gate.Dispose(); return NotFound(); }
                 // An approved interview carries on as a change to its plant (InterviewState.LockedSimulation).
-                session = InterviewSession.Resume(id, services.Library, new LazyModel(services), services.Interviews, services.InterviewOptions, services.Clock, directory);
+                session = InterviewSession.Resume(id, services.Library, new LazyModel(services), services.Interviews, services.InterviewOptions, services.Clock, directory, services.Designs);
             }
             catch (RuntimeFailure failure) { gate.Dispose(); return Failure(failure, StatusCodes.Status503ServiceUnavailable); }
 
@@ -254,6 +280,17 @@ public static class WebApp
             // the turn ends, not when the request does.
             var events = Channel.CreateUnbounded<(string Event, object Data)>();
             var stopping = context.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+            // A 3.0 design runs 10 to 30 minutes inside one turn, with minutes between
+            // progress events. A comment line every 15 seconds keeps the stream (and any
+            // proxy in front of the page) from treating the quiet response as dead; the
+            // page ignores it. It stops with the turn.
+            using var keepAlive = new CancellationTokenSource();
+            _ = Task.Run(async () =>
+            {
+                using var timer = new PeriodicTimer(KeepAliveInterval);
+                try { while (await timer.WaitForNextTickAsync(keepAlive.Token)) events.Writer.TryWrite((KeepAliveEvent, new object())); }
+                catch (OperationCanceledException) { /* the turn ended */ }
+            });
             _ = Task.Run(async () =>
             {
                 try
@@ -287,6 +324,7 @@ public static class WebApp
                 finally
                 {
                     gate.Dispose();
+                    keepAlive.Cancel();
                     events.Writer.TryComplete();
                 }
             });
@@ -298,7 +336,7 @@ public static class WebApp
             {
                 try
                 {
-                    await context.Response.WriteAsync($"event: {name}\ndata: {JsonSerializer.Serialize(data, Json)}\n\n", context.RequestAborted);
+                    await context.Response.WriteAsync(name == KeepAliveEvent ? ": keep-alive\n\n" : $"event: {name}\ndata: {JsonSerializer.Serialize(data, Json)}\n\n", context.RequestAborted);
                     await context.Response.Body.FlushAsync(context.RequestAborted);
                 }
                 catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
@@ -333,6 +371,8 @@ public static class WebApp
                 if (record is null) return NotFound();
                 if (record.DraftModelJson is null)
                     return Error(StatusCodes.Status409Conflict, "gage.no_draft", "There is no plant plan yet. Finish the interview until the preview is ready.");
+                if (InterviewState.IsDesign(record.DraftModelJson))
+                    return Error(StatusCodes.Status409Conflict, "gage.design_not_supported", DesignKitMissing);
                 var loaded = PlantModelLoader.Load(record.DraftModelJson, services.Clock());
                 if (!loaded.IsValid) return Error(StatusCodes.Status409Conflict, "gage.draft_invalid", "The plan no longer validates. Ask the interviewer to compose and preview it again.");
                 string dataset = record.ApprovedSimulation is { } built
@@ -410,6 +450,200 @@ public static class WebApp
         });
     }
 
+    /// <summary>How often a quiet event stream gets a comment line (see the messages endpoint).</summary>
+    internal static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(15);
+    private const string KeepAliveEvent = ":";
+
+    private const string DesignKitMissing = "The demo guide, the Gage prompts and the Connect and Atlas briefs are not built for 3.0 designed plants in this version. Review plan lists the plant's tables and tags.";
+
+    private static object View(WebServices services, InterviewRecord record, bool busy) =>
+        InterviewView.Build(record, services.Library, services.Datasets is not null, services.Dataset, busy, services.Clock(), services.Designs);
+
+    /// <summary>
+    /// "Start from this": records the saved design on the new interview (needs.basedOn) and,
+    /// when it finished (it has its design JSON and did not fail), makes it the draft so it can
+    /// be previewed as it is. A failed design is only the base: design_plant continues it.
+    /// </summary>
+    private static void StartFromDesign(WebServices services, Guid interviewId, DesignRecord design)
+    {
+        var summary = design.Summary;
+        bool usable = design.DesignJson is not null && summary.Status != DesignStatus.Failed;
+        var needs = new JsonObject
+        {
+            [InterviewState.BasedOnKey] = new JsonObject
+            {
+                ["id"] = summary.Id.ToString("D"), ["simulation"] = summary.Simulation, ["version"] = summary.Version,
+                ["status"] = summary.Status, ["industry"] = summary.Industry, ["draft"] = usable
+            }
+        };
+        if (usable)
+            needs[InterviewState.DesignKey] = new JsonObject
+            {
+                ["id"] = summary.Id.ToString("D"), ["version"] = summary.Version, ["status"] = summary.Status,
+                ["verdict"] = design.Reviews.Count == 0 ? null : design.Reviews[^1].Verdict, ["failedStage"] = null
+            };
+        services.Interviews.SaveState(interviewId, needs.ToJsonString(), usable ? design.DesignJson : null, null);
+    }
+
+    private static IResult DraftInvalid(IReadOnlyList<IndustrialDataSim.Core.Validation.ValidationError> errors, bool design) => Results.Json(new
+    {
+        error = new
+        {
+            code = "approve.draft_invalid",
+            message = design
+                ? "The design no longer validates at the current time. Ask the interviewer to run design_plant again from this design, then preview it."
+                : "The draft no longer validates at the current time. Ask the interviewer to compose and preview it again."
+        },
+        errors = errors.Take(10)
+    }, Json, statusCode: StatusCodes.Status409Conflict);
+
+    /// <summary>
+    /// Approves a 3.0 design draft: the same steps, order and rollback as a 2.0 plan (create
+    /// the plant's own Dataset, admit its tables, mark the interview approved, register and
+    /// host it), with the 3.0 engine. Then the design is marked approved and the interview's
+    /// other designs superseded.
+    /// </summary>
+    private static async Task<IResult> ApproveDesign(Guid id, InterviewRecord record, JsonObject needs, string draftHash,
+        WebServices services, PlantHostingService hosting, CancellationToken stop)
+    {
+        var now = services.Clock();
+        var anchor = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
+        var loaded = IndustrialDataSim.Core.Design.DesignLoader.Load(record.DraftModelJson!, anchor);
+        if (!loaded.IsValid) return DraftInvalid(loaded.Errors, design: true);
+        var model = new DesignRuntimeModel(loaded.Design!);
+
+        string? dataset = null;
+        if (services.Datasets is { } datasets)
+        {
+            if (await datasets.Exists(model.Simulation, stop)) return DatasetTaken(model.Simulation);
+            try { await datasets.Create(model.Simulation, stop); }
+            catch (RuntimeFailure failure) when (failure.Error.Code == "historian.dataset_exists") { return DatasetTaken(model.Simulation); }
+            dataset = model.Simulation;
+        }
+        PlantRegistration registration;
+        try { registration = services.Plants.Admit(model, record.DraftModelJson!); }
+        catch (RuntimeFailure)
+        {
+            if (dataset is not null)
+            {
+                try { await services.Datasets!.Delete(dataset, CancellationToken.None); }
+                catch (RuntimeFailure cleanup) { services.Log.Write("plant.dataset_cleanup_failed", model.Simulation, new { code = cleanup.Error.Code, message = $"The plant was not admitted, and its new Dataset {dataset} could not be deleted again: {cleanup.Message} Delete it in Historian → Datasets." }); }
+            }
+            throw;
+        }
+        if (!services.Interviews.MarkApproved(id, model.Simulation))
+            return Error(StatusCodes.Status409Conflict, "approve.already_approved", "This interview was approved by another request a moment ago. See the Plants tab.");
+        needs[ApprovedDraftKey] = draftHash;
+        needs[InterviewSession.ChangeBriefedKey] = false;
+        services.Interviews.SaveState(id, needs.ToJsonString(), record.DraftModelJson, record.PreviewJson);
+        services.Registry.Add(model.Simulation, id, dataset ?? services.Dataset, datasetCreated: dataset is not null);
+        hosting.StartPlant(model.Simulation);
+        MarkDesignApproved(id, needs, services);
+        var tables = model.Tables.Select(t => model.TablePrefix + t.Purpose).ToList();
+        services.Log.Write("plant.approved", model.Simulation, new { interviewId = id, engine = model.Engine, anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc, tables = tables.Count, tags = model.Tags.Count, dataset = dataset ?? services.Dataset, datasetCreated = dataset is not null });
+        return Results.Json(new
+        {
+            simulation = model.Simulation,
+            engine = model.Engine,
+            tablePrefix = model.TablePrefix,
+            tagRoot = (string?)null,
+            tagCount = model.Tags.Count,
+            anchorUtc = registration.AnchorUtc,
+            startUtc = registration.StartUtc,
+            dataset = dataset ?? services.Dataset,
+            datasetCreated = dataset is not null,
+            tables,
+            message = dataset is null
+                ? "Approved. The plant is admitted and starting: it backfills its history, then runs live."
+                : $"Approved. The Dataset {dataset} was created (purge age {PlantDatasets.PurgeAgeDays} days) and the plant is starting: it backfills its history, then runs live."
+        }, Json, statusCode: StatusCodes.Status201Created);
+    }
+
+    /// <summary>
+    /// Bookkeeping after a design plant is admitted or rebuilt: the design that now runs is
+    /// approved, and the interview's other ready or approved designs are superseded (they stay
+    /// readable and reusable). The plant already runs, so a store failure here is logged, not
+    /// returned: it never undoes the approval.
+    /// </summary>
+    private static void MarkDesignApproved(Guid interviewId, JsonObject needs, WebServices services)
+    {
+        if (services.Designs is not { } designs || !Guid.TryParse(needs[InterviewState.DesignKey]?["id"]?.GetValue<string>(), out var approved)) return;
+        try
+        {
+            designs.MarkApproved(approved);
+            foreach (var other in designs.ListByInterview(interviewId))
+                if (other.Id != approved && other.Status is DesignStatus.Ready or DesignStatus.Approved) designs.MarkSuperseded(other.Id);
+            if (needs[InterviewState.DesignKey] is JsonObject current) current["status"] = designs.Get(approved)?.Summary.Status;
+            services.Log.Write("design.approved", null, new { interviewId, designId = approved });
+        }
+        catch (RuntimeFailure failure)
+        {
+            services.Log.Write("design.status_update_failed", null, new { interviewId, designId = approved, code = failure.Error.Code, message = "The plant was approved, but the design's status could not be updated. The Designs view may show it as ready; nothing else is affected." });
+        }
+    }
+
+    // ---------------- saved designs ----------------
+
+    /// <summary>Designs listed by GET /api/designs at most.</summary>
+    public const int MaxListedDesigns = 100;
+
+    private static void MapDesigns(WebApplication app, WebServices services)
+    {
+        IResult Unavailable() => Error(StatusCodes.Status503ServiceUnavailable, "designs.unavailable", "This page has no design store, so saved designs cannot be listed. Check FLOWSIM_PG_CONNECTION.");
+
+        app.MapGet("/api/designs", (string? q) =>
+        {
+            if (services.Designs is not { } designs) return Unavailable();
+            try
+            {
+                string filter = (q ?? "").Trim();
+                var listed = designs.ListAll(1000)
+                    .Where(d => filter.Length == 0 || d.Simulation.Contains(filter, StringComparison.OrdinalIgnoreCase) || (d.Industry?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
+                    .Take(MaxListedDesigns)
+                    .Select(d => new
+                    {
+                        id = d.Id, simulation = d.Simulation, version = d.Version, status = d.Status, createdUtc = d.CreatedUtc,
+                        industry = d.Industry, interviewId = d.InterviewId, basedOn = d.BasedOn
+                    }).ToList();
+                return Results.Json(new { designs = listed }, Json);
+            }
+            catch (RuntimeFailure failure) { return Failure(failure, StatusCodes.Status503ServiceUnavailable); }
+        });
+
+        app.MapGet("/api/designs/{id:guid}", (Guid id) =>
+        {
+            if (services.Designs is not { } designs) return Unavailable();
+            try
+            {
+                var design = designs.Get(id);
+                if (design is null) return Error(StatusCodes.Status404NotFound, "design.not_found", "No saved design has this id. Pick one from the Designs view.");
+                var view = DesignPlanView.Describe(design, includeStages: true);
+                // Every stage call as it happened (outputs stay in the store; the plan below shows the result).
+                view["calls"] = new JsonArray(design.Stages.Select(c => (JsonNode)new JsonObject
+                {
+                    ["sequence"] = c.Sequence, ["stage"] = c.Stage, ["attempt"] = c.Attempt, ["startedUtc"] = c.StartedUtc, ["finishedUtc"] = c.FinishedUtc,
+                    ["accepted"] = c.OutputJson is not null && c.ErrorsJson is null, ["errors"] = ErrorCount(c.ErrorsJson)
+                }).ToArray());
+                view["reviews"] = new JsonArray(design.Reviews.Select(r => (JsonNode)new JsonObject
+                {
+                    ["round"] = r.Round, ["verdict"] = r.Verdict, ["createdUtc"] = r.CreatedUtc, ["findings"] = SafeParse(r.FindingsJson)
+                }).ToArray());
+                view["plan"] = design.DesignJson is null ? null : DesignPlanView.Plan(design.DesignJson, services.Clock());
+                return Results.Json(view, Json);
+            }
+            catch (RuntimeFailure failure) { return Failure(failure, StatusCodes.Status503ServiceUnavailable); }
+        });
+    }
+
+    private static int ErrorCount(string? errorsJson) => SafeParse(errorsJson) is JsonArray errors ? errors.Count : errorsJson is null ? 0 : 1;
+
+    private static JsonNode? SafeParse(string? json)
+    {
+        if (json is null) return null;
+        try { return JsonNode.Parse(json); }
+        catch (JsonException) { return null; }
+    }
+
     private const string ApprovedDraftKey = InterviewState.ApprovedDraftKey;
     private static string DraftHash(string draftJson) => InterviewState.DraftHash(draftJson);
 
@@ -429,6 +663,8 @@ public static class WebApp
                 return Error(StatusCodes.Status400BadRequest, "approve.replace_confirm_required", $"Approving rebuilds {existing}: its current tables and the tag history in its Dataset are deleted. Confirm both steps in the page (it sends replaceExisting: true).");
             return await Rebuild(id, record, existing, needs, draftHash, services, hosting);
         }
+
+        if (InterviewState.IsDesign(record.DraftModelJson)) return await ApproveDesign(id, record, needs, draftHash, services, hosting, stop);
 
         // The anchor is fixed now, in whole seconds like the CLI; the history ends here.
         var now = services.Clock();
@@ -643,16 +879,26 @@ public static class WebApp
         if (Ownership(services, existing) is { } refused) return refused;
         var now = services.Clock();
         var anchor = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
-        var loaded = PlantModelLoader.Load(record.DraftModelJson!, anchor);
-        if (!loaded.IsValid)
-            return Results.Json(new
-            {
-                error = new { code = "approve.draft_invalid", message = "The draft no longer validates at the current time. Ask the interviewer to compose and preview it again." },
-                errors = loaded.Errors.Take(10)
-            }, Json, statusCode: StatusCodes.Status409Conflict);
-        var model = loaded.Model!;
+        // A design interview rebuilds with the 3.0 engine, a 2.0 interview with the 2.0 engine:
+        // the order of the steps and the rollback below are the same for both.
+        bool design = InterviewState.IsDesign(record.DraftModelJson!);
+        IPlantRuntimeModel model;
+        string? tagRoot = null;
+        if (design)
+        {
+            var loadedDesign = IndustrialDataSim.Core.Design.DesignLoader.Load(record.DraftModelJson!, anchor);
+            if (!loadedDesign.IsValid) return DraftInvalid(loadedDesign.Errors, design: true);
+            model = new DesignRuntimeModel(loadedDesign.Design!);
+        }
+        else
+        {
+            var loaded = PlantModelLoader.Load(record.DraftModelJson!, anchor);
+            if (!loaded.IsValid) return DraftInvalid(loaded.Errors, design: false);
+            model = new LegacyPlantModel(loaded.Model!);
+            tagRoot = loaded.Model!.TagRoot;
+        }
         if (model.Simulation != existing)
-            return Error(StatusCodes.Status409Conflict, "approve.name_changed", $"The new draft is named {model.Simulation}, but this interview changes {existing}. Ask the interviewer to compose it again as {existing}.");
+            return Error(StatusCodes.Status409Conflict, "approve.name_changed", $"The new draft is named {model.Simulation}, but this interview changes {existing}. Ask the interviewer to {(design ? "design" : "compose")} it again as {existing}.");
 
         var entry = services.Registry.Find(existing);
         bool wasEnabled = entry?.HostingEnabled != false;
@@ -681,7 +927,7 @@ public static class WebApp
         {
             services.Log.Write("plant.rebuild_failed", existing, new { step = "admit", code = failure.Error.Code, droppedTables = dropped });
             return Error(StatusCodes.Status500InternalServerError, "approve.rebuild_failed",
-                $"{existing}'s old tables were removed, but the new plan could not be admitted: {failure.Message} Ask the interviewer to compose and preview the change again, then approve.");
+                $"{existing}'s old tables were removed, but the new plan could not be admitted: {failure.Message} Ask the interviewer to {(design ? "design" : "compose")} and preview the change again, then approve.");
         }
         services.Registry.Add(existing, id, dataset ?? entry?.Dataset ?? services.Dataset, datasetCreated: dataset is not null);
         services.Registry.SetHostingEnabled(existing, true);
@@ -690,14 +936,15 @@ public static class WebApp
         needs[InterviewSession.ChangeBriefedKey] = false;
         services.Interviews.SaveState(id, needs.ToJsonString(), record.DraftModelJson, record.PreviewJson);
         services.Interviews.SetStatus(id, InterviewStatus.Approved);
-        services.Log.Write("plant.rebuilt", existing, new { interviewId = id, anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc, droppedTables = dropped, datasetEmptied = dataset is not null });
+        if (design) MarkDesignApproved(id, needs, services);
+        services.Log.Write("plant.rebuilt", existing, new { interviewId = id, engine = model.Engine, anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc, droppedTables = dropped, datasetEmptied = dataset is not null });
         return Results.Json(new
         {
             simulation = existing, replaced = true,
-            tablePrefix = model.TablePrefix, tagRoot = model.TagRoot,
+            tablePrefix = model.TablePrefix, tagRoot,
             anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc,
             dataset = dataset ?? entry?.Dataset ?? services.Dataset, datasetEmptied = dataset is not null,
-            tables = PlantSchema.TablesFor(model).Select(t => PlantSchema.PhysicalName(model, t.Purpose)).ToList(),
+            tables = model.Tables.Select(t => model.TablePrefix + t.Purpose).ToList(),
             message = $"{existing} was rebuilt from the new plan: its old tables{(dataset is null ? "" : " and the tag history in " + dataset)} were deleted, and it is backfilling, then runs live."
         }, Json, statusCode: StatusCodes.Status201Created);
     }
@@ -771,6 +1018,8 @@ public static class WebApp
         {
             var registration = services.Plants.Registration(name);
             if (registration is null) return Error(StatusCodes.Status404NotFound, "plant.not_admitted", "No plant with this name is registered in flow_data_sim.");
+            if (registration.Engine == PlantEngines.Design)
+                return Error(StatusCodes.Status409Conflict, "plant.design_downloads_unavailable", DesignKitMissing);
             var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
             if (!loaded.IsValid) return Error(StatusCodes.Status409Conflict, "plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator.");
             return render(loaded.Model!);

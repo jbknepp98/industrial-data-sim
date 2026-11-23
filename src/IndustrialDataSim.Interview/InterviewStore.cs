@@ -28,8 +28,27 @@ public static class InterviewStatus
     public const string Approved = "approved";
 }
 
+/// <summary>
+/// Which interview an interview is (3.0, owner decision 8). The flavor is chosen when the
+/// interview starts and never changes, so a 2.0 plant keeps its 2.0 interview for
+/// questions, stop and start, changes and rebuilds, while + New plant starts a 3.0 one.
+/// </summary>
+public static class InterviewFlavors
+{
+    /// <summary>The 2.0 storyline interview: record_audience, find_storylines, compose_model, preview_plant. Every interview stored before 3.0 is this flavor.</summary>
+    public const string Plant = "plant";
+    /// <summary>The 3.0 design interview: needs assessment, then design_plant (the staged AI design), preview_plant and the saved designs.</summary>
+    public const string Design = "design";
+
+    public static readonly IReadOnlyList<string> All = [Plant, Design];
+}
+
 public sealed record InterviewRecord(Guid Id, DateTimeOffset CreatedUtc, DateTimeOffset UpdatedUtc, string Status,
-    string? NeedsJson, string? DraftModelJson, string? PreviewJson, string? ApprovedSimulation, IReadOnlyList<StoredMessage> Messages);
+    string? NeedsJson, string? DraftModelJson, string? PreviewJson, string? ApprovedSimulation, IReadOnlyList<StoredMessage> Messages)
+{
+    /// <summary><see cref="InterviewFlavors.Plant"/> or <see cref="InterviewFlavors.Design"/>; interviews stored before 3.0 read as plant.</summary>
+    public string Flavor { get; init; } = InterviewFlavors.Plant;
+}
 
 /// <summary>
 /// Interview persistence. History is append-only: messages are only ever
@@ -40,6 +59,16 @@ public sealed record InterviewRecord(Guid Id, DateTimeOffset CreatedUtc, DateTim
 public interface IInterviewStore
 {
     void Create(Guid id, DateTimeOffset createdUtc);
+    /// <summary>
+    /// Creates an interview of the given flavor. Stores that predate flavors (test
+    /// doubles) can only create 2.0 interviews and refuse a design interview.
+    /// </summary>
+    void Create(Guid id, DateTimeOffset createdUtc, string flavor)
+    {
+        if (flavor != InterviewFlavors.Plant)
+            throw new RuntimeFailure("interview.flavor_unsupported", "This interview store cannot keep 3.0 design interviews. Use the Postgres or in-memory interview store.");
+        Create(id, createdUtc);
+    }
     InterviewRecord? Load(Guid id);
     /// <summary>Appends messages after the last stored one and sets the status, in one transaction.</summary>
     void Append(Guid id, IReadOnlyList<(string Role, string ContentJson, InterviewUsage? Usage)> messages, string status);
@@ -145,32 +174,53 @@ public sealed class PostgresInterviewStore : IInterviewStore, IDisposable
               created_utc         timestamptz NOT NULL DEFAULT now(),
               PRIMARY KEY (interview_id, seq))
             """);
+        // Added in 3.0: the interview's flavor. Older rows keep NULL and read as the 2.0
+        // plant interview. ALTER TABLE takes an exclusive lock even when the column
+        // exists, so it runs only when the column is actually missing.
+        using (var check = new NpgsqlCommand("""
+            SELECT count(*) FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'flowsim_interviews' AND column_name = 'flavor'
+            """, connection, transaction))
+        {
+            if (System.Convert.ToInt64(check.ExecuteScalar()) == 0)
+                Execute(connection, transaction, "ALTER TABLE flowsim_interviews ADD COLUMN IF NOT EXISTS flavor text");
+        }
         transaction.Commit();
         tablesReady = true;
     }
 
-    public void Create(Guid id, DateTimeOffset createdUtc)
+    public void Create(Guid id, DateTimeOffset createdUtc) => Create(id, createdUtc, InterviewFlavors.Plant);
+
+    public void Create(Guid id, DateTimeOffset createdUtc, string flavor)
     {
+        CheckFlavor(flavor);
         using var connection = Open();
-        using var command = new NpgsqlCommand("INSERT INTO flowsim_interviews (id, created_utc, updated_utc, status) VALUES (@i, @c, @c, @s)", connection);
+        using var command = new NpgsqlCommand("INSERT INTO flowsim_interviews (id, created_utc, updated_utc, status, flavor) VALUES (@i, @c, @c, @s, @f)", connection);
         command.Parameters.AddWithValue("i", id);
         command.Parameters.AddWithValue("c", createdUtc.ToUniversalTime());
         command.Parameters.AddWithValue("s", InterviewStatus.Open);
+        command.Parameters.AddWithValue("f", flavor);
         command.ExecuteNonQuery();
+    }
+
+    internal static void CheckFlavor(string flavor)
+    {
+        if (!InterviewFlavors.All.Contains(flavor))
+            throw new RuntimeFailure("interview.invalid_flavor", $"An interview flavor is {string.Join(" or ", InterviewFlavors.All)}.");
     }
 
     public InterviewRecord? Load(Guid id)
     {
         using var connection = Open();
         InterviewRecord? record;
-        using (var command = new NpgsqlCommand("SELECT created_utc, updated_utc, status, needs_json, draft_model_json, preview_json, approved_simulation FROM flowsim_interviews WHERE id = @i", connection))
+        using (var command = new NpgsqlCommand("SELECT created_utc, updated_utc, status, needs_json, draft_model_json, preview_json, approved_simulation, flavor FROM flowsim_interviews WHERE id = @i", connection))
         {
             command.Parameters.AddWithValue("i", id);
             using var reader = command.ExecuteReader();
             if (!reader.Read()) return null;
             string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
             record = new InterviewRecord(id, reader.GetFieldValue<DateTimeOffset>(0).ToUniversalTime(), reader.GetFieldValue<DateTimeOffset>(1).ToUniversalTime(),
-                reader.GetString(2), Text(3), Text(4), Text(5), Text(6), []);
+                reader.GetString(2), Text(3), Text(4), Text(5), Text(6), []) { Flavor = Text(7) ?? InterviewFlavors.Plant };
         }
         var messages = new List<StoredMessage>();
         using (var command = new NpgsqlCommand("SELECT seq, role, content_json, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM flowsim_interview_messages WHERE interview_id = @i ORDER BY seq", connection))
@@ -321,9 +371,12 @@ public sealed class InMemoryInterviewStore : IInterviewStore
     private readonly Dictionary<Guid, InterviewRecord> interviews = [];
     private readonly object gate = new();
 
-    public void Create(Guid id, DateTimeOffset createdUtc)
+    public void Create(Guid id, DateTimeOffset createdUtc) => Create(id, createdUtc, InterviewFlavors.Plant);
+
+    public void Create(Guid id, DateTimeOffset createdUtc, string flavor)
     {
-        lock (gate) interviews.Add(id, new InterviewRecord(id, createdUtc, createdUtc, InterviewStatus.Open, null, null, null, null, []));
+        PostgresInterviewStore.CheckFlavor(flavor);
+        lock (gate) interviews.Add(id, new InterviewRecord(id, createdUtc, createdUtc, InterviewStatus.Open, null, null, null, null, []) { Flavor = flavor });
     }
 
     public InterviewRecord? Load(Guid id)

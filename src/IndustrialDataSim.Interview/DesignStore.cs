@@ -31,7 +31,25 @@ public static class DesignStatus
 
 /// <summary>A design without its stages and reviews: what lists show.</summary>
 public sealed record DesignSummary(Guid Id, Guid InterviewId, string Simulation, int Version, string Status,
-    DateTimeOffset CreatedUtc, string? DesignSha256, Guid? BasedOn, string? Notes);
+    DateTimeOffset CreatedUtc, string? DesignSha256, Guid? BasedOn, string? Notes)
+{
+    /// <summary>The design's site.industry once its JSON is stored (lists show it); null before.</summary>
+    public string? Industry { get; init; }
+
+    /// <summary>site.industry of a design document, or null when it has none or does not parse.</summary>
+    public static string? IndustryOf(string? designJson)
+    {
+        if (designJson is null) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(designJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("site", out var site) &&
+                   site.ValueKind == JsonValueKind.Object && site.TryGetProperty("industry", out var industry) && industry.ValueKind == JsonValueKind.String
+                ? industry.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+}
 
 /// <summary>
 /// One model call of the design pipeline as it happened. <see cref="Attempt"/>
@@ -408,12 +426,16 @@ public sealed class PostgresDesignStore : IDesignStore, IDisposable
         return false;
     }
 
-    private const string SummaryColumns = "id, interview_id, simulation, version, status, created_utc, design_sha256, based_on, notes";
+    // The industry is read from the stored JSON in SQL so lists never load whole designs. design_json
+    // is always valid JSON (DesignStoreRules.CheckJson); the json cast (not jsonb) avoids a rewrite.
+    private const string SummaryColumns = "id, interview_id, simulation, version, status, created_utc, design_sha256, based_on, notes, " +
+        "CASE WHEN design_json IS NULL THEN NULL ELSE design_json::json #>> '{site,industry}' END";
 
     private static DesignSummary ReadSummary(NpgsqlDataReader reader) => new(
         reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt32(3), reader.GetString(4),
         reader.GetFieldValue<DateTimeOffset>(5).ToUniversalTime(), reader.IsDBNull(6) ? null : reader.GetString(6),
-        reader.IsDBNull(7) ? null : reader.GetGuid(7), reader.IsDBNull(8) ? null : reader.GetString(8));
+        reader.IsDBNull(7) ? null : reader.GetGuid(7), reader.IsDBNull(8) ? null : reader.GetString(8))
+    { Industry = reader.IsDBNull(9) ? null : reader.GetString(9) };
 
     public DesignRecord? Get(Guid designId)
     {
@@ -426,7 +448,7 @@ public sealed class PostgresDesignStore : IDesignStore, IDisposable
             using var reader = command.ExecuteReader();
             if (!reader.Read()) return null;
             summary = ReadSummary(reader);
-            designJson = reader.IsDBNull(9) ? null : reader.GetString(9);
+            designJson = reader.IsDBNull(10) ? null : reader.GetString(10);
         }
         var stages = new List<DesignStageRecord>();
         using (var command = new NpgsqlCommand("""
@@ -595,19 +617,21 @@ public sealed class InMemoryDesignStore : IDesignStore
     {
         lock (gate)
             return designs.TryGetValue(designId, out var entry)
-                ? new DesignRecord(entry.Summary, entry.DesignJson, entry.Stages.ToList(), entry.Reviews.ToList())
+                ? new DesignRecord(WithIndustry(entry), entry.DesignJson, entry.Stages.ToList(), entry.Reviews.ToList())
                 : null;
     }
 
     public IReadOnlyList<DesignSummary> ListByInterview(Guid interviewId)
     {
-        lock (gate) return designs.Values.Select(d => d.Summary).Where(s => s.InterviewId == interviewId).OrderBy(s => s.Version).ToList();
+        lock (gate) return designs.Values.Select(WithIndustry).Where(s => s.InterviewId == interviewId).OrderBy(s => s.Version).ToList();
     }
 
     public IReadOnlyList<DesignSummary> ListAll(int limit = 200)
     {
         if (limit is < 1 or > DesignStoreRules.MaxListLimit)
             throw new RuntimeFailure("design_store.invalid_input", $"limit must be from 1 through {DesignStoreRules.MaxListLimit}.");
-        lock (gate) return designs.Values.Select(d => d.Summary).OrderByDescending(s => s.CreatedUtc).ThenBy(s => s.Id).Take(limit).ToList();
+        lock (gate) return designs.Values.Select(WithIndustry).OrderByDescending(s => s.CreatedUtc).ThenBy(s => s.Id).Take(limit).ToList();
     }
+
+    private static DesignSummary WithIndustry(Entry entry) => entry.Summary with { Industry = DesignSummary.IndustryOf(entry.DesignJson) };
 }

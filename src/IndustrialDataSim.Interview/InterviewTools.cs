@@ -37,6 +37,13 @@ public sealed class InterviewState
     public const string DesignKey = "design";
 
     /// <summary>
+    /// Needs key: the saved design this interview started from ("Start from this" on the
+    /// Designs view): { id, simulation, version, status }. Set once when the interview is
+    /// created; design_plant's based_on_design uses it.
+    /// </summary>
+    public const string BasedOnKey = "basedOn";
+
+    /// <summary>
     /// True when the draft is a 3.0 plant design (kind "plant-design") rather than a 2.0
     /// plant model. Both are kept in DraftModelJson; the kind tells them apart, so no new
     /// interview column is needed.
@@ -82,9 +89,10 @@ public sealed record ToolOutcome(string Content, bool IsError)
 /// that no tool name or description offers either.
 /// </summary>
 /// <param name="designTools">
-/// Offers design_plant (the 3.0 staged AI design, phase 8) and lets preview_plant run a
-/// design draft. Off by default: existing 2.0 interviews keep their four tools; the
-/// 3.0 interview flavor (phase 9) turns it on.
+/// The 3.0 design interview's tools instead of the 2.0 storyline tools: record_audience
+/// with a free-text industry, design_plant (the staged AI design), preview_plant of the
+/// design draft and list_saved_designs (plus the plant tools). Off by default: 2.0
+/// interviews keep their four tools unchanged.
 /// </param>
 public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTimeOffset> clock, IPlantDirectory? plants = null, bool designTools = false)
 {
@@ -99,6 +107,7 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
     public const string ChangePlant = "change_plant";
     // 3.0 designs (only with designTools).
     public const string DesignPlant = "design_plant";
+    public const string ListSavedDesigns = "list_saved_designs";
 
     /// <summary>Needs keys the plant tools set for the page: a stop or start to confirm, and a move to another interview.</summary>
     public const string PendingActionKey = "pendingAction", HandoffKey = "handoff";
@@ -124,6 +133,7 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
         ProposePlantAction => "Preparing the request for you to confirm…",
         ChangePlant => "Opening the plant's own interview…",
         DesignPlant => "Designing the plant in five stages, then reviewing it for realism…",
+        ListSavedDesigns => "Looking up the saved designs…",
         _ => "Working…"
     };
 
@@ -135,7 +145,9 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
     /// required and additionalProperties false, strings, integers, enums and
     /// arrays. Ranges and counts are enforced in code instead.
     /// </summary>
-    public IReadOnlyList<ToolUnion> Definitions => definitions ??= BuildDefinitions(library.Storylines.Storylines.Select(st => st.Id).Append(NoStoryline).ToList(), plants is not null, designTools);
+    public IReadOnlyList<ToolUnion> Definitions => definitions ??= designTools
+        ? BuildDesignDefinitions(plants is not null)
+        : BuildDefinitions(library.Storylines.Storylines.Select(st => st.Id).Append(NoStoryline).ToList(), plants is not null);
     private IReadOnlyList<ToolUnion>? definitions;
 
     /// <summary>The askedFor value for a request that no library storyline covers.</summary>
@@ -143,8 +155,10 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
 
     public static IReadOnlyList<string> Names { get; } = [RecordAudience, FindStorylines, ComposeModel, PreviewPlant];
     public static IReadOnlyList<string> PlantToolNames { get; } = [ListPlants, DescribePlant, ProposePlantAction, ChangePlant];
+    /// <summary>The 3.0 design interview's own tools, in the order offered (the plant tools follow in the web page).</summary>
+    public static IReadOnlyList<string> DesignNames { get; } = [RecordAudience, DesignPlant, PreviewPlant, ListSavedDesigns];
 
-    private static IReadOnlyList<ToolUnion> BuildDefinitions(IReadOnlyList<string> storylineIds, bool withPlants, bool withDesign)
+    private static IReadOnlyList<ToolUnion> BuildDefinitions(IReadOnlyList<string> storylineIds, bool withPlants)
     {
         IReadOnlyList<string> StorylineIds() => storylineIds;
         JsonObject StringList(string description) => new() { ["type"] = "array", ["description"] = description, ["items"] = new JsonObject { ["type"] = "string" } };
@@ -202,53 +216,36 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
                 "Run the simulation engine offline over the draft model's backfill plus the given hours after now. Returns the headline numbers and where each storyline appears (times, tickets, holds, uncertified assignments) so you can explain it. Nothing is written to Postgres or Historian. The full preview is saved for the page.",
                 new() { ["hours"] = new JsonObject { ["type"] = "integer", ["description"] = $"Hours after now to include, 1 to {MaxPreviewHours} ({DefaultPreviewHours} is the default)." } })
         };
-        if (withPlants)
-            tools =
-            [
-                .. tools,
-                Tool(ListPlants,
-                    "List the plants this page already built, with their status (live, backfilling, stopped …), storylines, history window and Dataset. Call it when the user mentions an existing plant, asks what exists, or asks how a plant is doing. Plants made by other tools are not listed and cannot be changed here.",
-                    new()),
-                Tool(DescribePlant,
-                    "Details of one plant this page built: lines and machines, storylines, tag root, table names, Dataset, history window and how far delivery has got. Read-only.",
-                    new() { ["plant"] = new JsonObject { ["type"] = "string", ["description"] = "The simulation name, exactly as list_plants gives it." } }),
-                Tool(ProposePlantAction,
-                    "Ask the user to stop or start (resume) one of their plants. Nothing happens until the user confirms in the bar at the bottom of the page. Use it only when the user asks for it.",
-                    new()
-                    {
-                        ["plant"] = new JsonObject { ["type"] = "string", ["description"] = "The simulation name, exactly as list_plants gives it." },
-                        ["action"] = Enum(["stop", "start"])
-                    }),
-                Tool(ChangePlant,
-                    "Move the user into the interview that built an existing plant, to change it there (storylines, names, history). That interview has the plant's whole conversation; the page opens it and passes the request on. Call it as soon as the user asks to change a plant, and do not compose anything for that plant here.",
-                    new()
-                    {
-                        ["plant"] = new JsonObject { ["type"] = "string", ["description"] = "The simulation name, exactly as list_plants gives it." },
-                        ["request"] = new JsonObject { ["type"] = "string", ["description"] = "What the user wants changed, in their own words." }
-                    })
-            ];
-        if (withDesign)
-            tools =
-            [
-                .. tools,
-                Tool(DesignPlant,
-                    "Design the plant with the AI design pipeline: five stages (outline; assets and flows; tables and record lifecycles; signals and quality; stories), each checked by the engine and repaired, then a realism review that can send it back once. Takes several minutes. On success the design becomes the draft (any preview is cleared) and the result lists the review's verdict and findings: tell the user about them honestly, then call preview_plant. On failure it names the stage and the problem; the stages done so far are kept.",
-                    new()
-                    {
-                        ["simulation"] = new JsonObject { ["type"] = "string", ["description"] = "PascalCase plant name, 3 to 40 letters or digits starting with an upper-case letter, for example CorpusMelt." },
-                        ["brief_notes"] = new JsonObject { ["type"] = "string", ["description"] = $"Everything the designer needs, in the user's words where possible: the industry and process, scale, equipment and names they gave, the audience and their pains, history days, the stories they want (red herrings, hidden causes), and what their attached files show. At most {MaxBriefNotes} characters." },
-                        ["based_on_design"] = new JsonObject { ["type"] = "string", ["description"] = "The id of a saved design to start from (to continue a failed design or change a finished one), or an empty string for a new design." },
-                        ["change_stages"] = new JsonObject
-                        {
-                            ["type"] = "array", ["description"] = "With based_on_design and a change request in brief_notes: the stages the change touches. Empty list: all stages.",
-                            ["items"] = Enum(IndustrialDataSim.Interview.Design.DesignStages.All.Select(stage => stage.Id))
-                        }
-                    })
-            ];
+        if (withPlants) tools = [.. tools, .. PlantToolDefinitions(Enum)];
         return tools.Select(t => JsonSerializer.Deserialize<ToolUnion>(t.ToJsonString())!).ToList();
     }
 
-    private static JsonObject Schema(JsonObject properties) => new()
+    /// <summary>list_plants, describe_plant, propose_plant_action and change_plant: the same in both interview flavors.</summary>
+    private static JsonObject[] PlantToolDefinitions(Func<IEnumerable<string>, JsonObject> Enum) =>
+    [
+        Tool(ListPlants,
+            "List the plants this page already built, with their status (live, backfilling, stopped …), storylines, history window and Dataset. Call it when the user mentions an existing plant, asks what exists, or asks how a plant is doing. Plants made by other tools are not listed and cannot be changed here.",
+            new()),
+        Tool(DescribePlant,
+            "Details of one plant this page built: lines and machines, storylines, tag root, table names, Dataset, history window and how far delivery has got. Read-only.",
+            new() { ["plant"] = new JsonObject { ["type"] = "string", ["description"] = "The simulation name, exactly as list_plants gives it." } }),
+        Tool(ProposePlantAction,
+            "Ask the user to stop or start (resume) one of their plants. Nothing happens until the user confirms in the bar at the bottom of the page. Use it only when the user asks for it.",
+            new()
+            {
+                ["plant"] = new JsonObject { ["type"] = "string", ["description"] = "The simulation name, exactly as list_plants gives it." },
+                ["action"] = Enum(["stop", "start"])
+            }),
+        Tool(ChangePlant,
+            "Move the user into the interview that built an existing plant, to change it there (storylines, names, history). That interview has the plant's whole conversation; the page opens it and passes the request on. Call it as soon as the user asks to change a plant, and do not compose anything for that plant here.",
+            new()
+            {
+                ["plant"] = new JsonObject { ["type"] = "string", ["description"] = "The simulation name, exactly as list_plants gives it." },
+                ["request"] = new JsonObject { ["type"] = "string", ["description"] = "What the user wants changed, in their own words." }
+            })
+    ];
+
+    internal static JsonObject Schema(JsonObject properties) => new()
     {
         ["type"] = "object",
         ["properties"] = properties,
@@ -256,7 +253,7 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
         ["additionalProperties"] = false
     };
 
-    private static JsonObject Tool(string name, string description, JsonObject properties) => new()
+    internal static JsonObject Tool(string name, string description, JsonObject properties) => new()
     {
         ["name"] = name, ["description"] = description, ["strict"] = true, ["input_schema"] = Schema(properties)
     };
@@ -274,10 +271,10 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
     /// </summary>
     public async Task<ToolOutcome> ExecuteAsync(string name, JsonElement input, InterviewState state, ToolContext? context)
     {
-        if (name != DesignPlant || !designTools) return Execute(name, input, state);
+        if (name is not (DesignPlant or ListSavedDesigns) || !designTools) return Execute(name, input, state);
         if (context?.Designs is null)
-            return Failure([new("tool.design_store_missing", "$", "Designs cannot be saved in this service (no design store), so design_plant is unavailable. Tell the user the simulator needs its database to design plants.")]);
-        try { return await Design(input, state, context); }
+            return Failure([new("tool.design_store_missing", "$", $"Designs cannot be saved or read in this service (no design store), so {name} is unavailable. Tell the user the simulator needs its database to design plants.")]);
+        try { return name == ListSavedDesigns ? SavedDesigns(input, context.Designs) : await Design(input, state, context); }
         catch (OperationCanceledException) { throw; }
         catch (RuntimeFailure failure)
         {
@@ -300,6 +297,9 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
         {
             return name switch
             {
+                RecordAudience when designTools => RecordDesignAudience(input, state),
+                FindStorylines or ComposeModel when designTools => Failure([new("tool.not_in_design_interview", "$",
+                    "This is a 3.0 design interview: it has no storyline library. Design the plant with design_plant, preview it with preview_plant, and reuse earlier work with list_saved_designs.")]),
                 RecordAudience => Record(input, state),
                 FindStorylines => Find(input, state),
                 ComposeModel => Compose(input, state),
@@ -308,8 +308,8 @@ public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTi
                 DescribePlant when plants is not null => Describe(input, plants),
                 ProposePlantAction when plants is not null => Propose(input, state, plants),
                 ChangePlant when plants is not null => Change(input, state, plants),
-                DesignPlant when designTools => Failure([new("tool.design_needs_context", "$", "design_plant runs only inside an interview turn. Call it again from the interview.")]),
-                _ => Failure([new("tool.unknown", "$", $"There is no tool named that. The tools are {string.Join(", ", Names)}. Building and running are not tools: the user starts them with the Approve button.")])
+                DesignPlant or ListSavedDesigns when designTools => Failure([new("tool.design_needs_context", "$", $"{name} runs only inside an interview turn. Call it again from the interview.")]),
+                _ => Failure([new("tool.unknown", "$", $"There is no tool named that. The tools are {string.Join(", ", designTools ? DesignNames : Names)}. Building and running are not tools: the user starts them with the Approve button.")])
             };
         }
         catch (Exception error) when (error is not OutOfMemoryException)

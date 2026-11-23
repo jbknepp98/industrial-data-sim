@@ -112,6 +112,9 @@ public partial class WebTests(Xunit.Abstractions.ITestOutputHelper output)
         {
             Library = Library(),
             Interviews = interviews ?? new InMemoryInterviewStore(),
+            // These tests drive the 2.0 storyline interview, which 2.0 plants keep; + New plant
+            // on the page starts 3.0 design interviews (DesignWebTests).
+            NewInterviewFlavor = InterviewFlavors.Plant,
             Plants = new PlantStore(connection),
             Registry = registry ?? new InMemoryWebPlantRegistry(),
             Model = model,

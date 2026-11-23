@@ -12,13 +12,18 @@ namespace IndustrialDataSim.Web;
 public static class InterviewView
 {
     /// <param name="ownDatasets">True when approving creates a Dataset named for the plant; false (no Historian) shows <paramref name="sharedDataset"/>.</param>
-    public static object Build(InterviewRecord record, InterviewLibrary library, bool ownDatasets, string? sharedDataset, bool busy, DateTimeOffset nowUtc)
+    /// <param name="designs">The design store, for a design interview's stage progress and review; null leaves them out.</param>
+    public static object Build(InterviewRecord record, InterviewLibrary library, bool ownDatasets, string? sharedDataset, bool busy, DateTimeOffset nowUtc,
+        IDesignStore? designs = null)
     {
         var needs = record.NeedsJson is null ? new JsonObject() : JsonNode.Parse(record.NeedsJson) as JsonObject ?? new JsonObject();
+        bool designDraft = record.DraftModelJson is { } draft && InterviewState.IsDesign(draft);
         return new
         {
             id = record.Id,
             status = record.Status,
+            // "plant": the 2.0 storyline interview; "design": the 3.0 design interview (+ New plant).
+            flavor = record.Flavor,
             busy,
             approvedSimulation = record.ApprovedSimulation,
             messages = Messages(record),
@@ -28,8 +33,14 @@ public static class InterviewView
             // Set by the existing-plant tools: a stop or start to confirm, and a move into a plant's interview.
             pendingAction = needs[InterviewTools.PendingActionKey],
             handoff = needs[InterviewTools.HandoffKey],
-            // The stored preview document as written by preview_plant (camelCase, like plant preview).
-            preview = record.PreviewJson is null ? null : JsonNode.Parse(record.PreviewJson)
+            // The stored preview document as written by preview_plant (camelCase): the 2.0
+            // plant preview, or the 3.0 design preview report when the draft is a design.
+            preview = record.PreviewJson is null ? null : JsonNode.Parse(record.PreviewJson),
+            previewKind = record.PreviewJson is null ? null : designDraft ? "design" : "plant",
+            // 3.0: the design's stage progress and review, the plan built from the draft, and the saved design this interview started from.
+            design = DesignPlanView.Progress(record, needs, designs),
+            plan = designDraft ? DesignPlanView.Plan(record.DraftModelJson!, nowUtc) : null,
+            basedOn = needs[InterviewState.BasedOnKey]
         };
     }
 
@@ -115,6 +126,7 @@ public static class InterviewView
         // An approved interview offers approval again only for a changed plan, which rebuilds the plant.
         string? replaces = record.ApprovedSimulation;
         if (replaces is not null && (needs[InterviewState.ApprovedDraftKey]?.GetValue<string>() is not { } approvedDraft || approvedDraft == InterviewState.DraftHash(record.DraftModelJson))) return null;
+        if (InterviewState.IsDesign(record.DraftModelJson)) return DesignApproval(record.DraftModelJson, replaces, ownDatasets, sharedDataset, nowUtc);
         var loaded = PlantModelLoader.Load(record.DraftModelJson, nowUtc);
         if (!loaded.IsValid)
             return new { valid = false, errors = loaded.Errors.Take(5).Select(e => new { e.Code, e.Path, e.Message }) };
@@ -133,6 +145,32 @@ public static class InterviewView
             newDataset = ownDatasets && replaces is null,
             datasetPurgeAgeDays = ownDatasets ? PlantDatasets.PurgeAgeDays : (int?)null,
             tables = PlantSchema.TablesFor(model).Select(t => PlantSchema.PhysicalName(model, t.Purpose)).ToList()
+        };
+    }
+
+    /// <summary>The Approve confirmation for a 3.0 design draft: same fields as a 2.0 plan; tags keep the design's own names (no tag root).</summary>
+    private static object DesignApproval(string draftJson, string? replaces, bool ownDatasets, string? sharedDataset, DateTimeOffset nowUtc)
+    {
+        var loaded = IndustrialDataSim.Core.Design.DesignLoader.Load(draftJson, nowUtc);
+        if (!loaded.IsValid)
+            return new { valid = false, errors = loaded.Errors.Take(5).Select(e => new { e.Code, e.Path, e.Message }) };
+        var design = loaded.Design!;
+        var runtime = new Runtime.DesignRuntimeModel(design);
+        return new
+        {
+            valid = true,
+            engine = Runtime.PlantEngines.Design,
+            replaces,
+            simulation = design.Simulation,
+            tagRoot = (string?)null,
+            tagCount = design.Signals.Count,
+            tablePrefix = design.TablePrefix,
+            backfill = (JsonNode.Parse(draftJson)?["backfill"])?.GetValue<string>(),
+            historyStartsUtc = design.StartUtc,
+            dataset = ownDatasets ? design.Simulation : sharedDataset,
+            newDataset = ownDatasets && replaces is null,
+            datasetPurgeAgeDays = ownDatasets ? PlantDatasets.PurgeAgeDays : (int?)null,
+            tables = runtime.Tables.Select(t => runtime.TablePrefix + t.Purpose).ToList()
         };
     }
 }

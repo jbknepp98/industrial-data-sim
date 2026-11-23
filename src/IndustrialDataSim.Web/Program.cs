@@ -58,10 +58,12 @@ GageClient Gage()
 using var interviews = new PostgresInterviewStore(connection);
 using var plants = new PlantStore(connection);
 using var registry = new PostgresWebPlantRegistry(connection);
+using var designs = new PostgresDesignStore(connection);
 var services = new WebServices
 {
     Library = library,
     Interviews = interviews,
+    Designs = designs,
     Plants = plants,
     Registry = registry,
     Model = () => new GageInterviewModel(Gage()),

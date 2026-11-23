@@ -62,6 +62,12 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
     public (PlantRegistration Registration, PlantModel Model) Find(string simulation)
     {
         var registration = PagePlants.Find(services, simulation) ?? throw NotFound();
+        // The browser's Summary, Time series and Tables read the 2.0 model; the views built
+        // from a 3.0 design come with the downstream views (plan phase 10). Say so plainly.
+        if (registration.Engine == PlantEngines.Design)
+            throw new BrowseRefusal(409, "browse.design_plant_unsupported",
+                $"{simulation} is a 3.0 designed plant. This version shows its status and delivery on the Plants list, but not yet its Summary, Time series or Tables: " +
+                $"query its tables (prefix {registration.TablePrefix}) in flow_data_sim or its tags in its Dataset in Timebase Explorer.");
         var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
         if (!loaded.IsValid)
             throw new BrowseRefusal(409, "plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator.");

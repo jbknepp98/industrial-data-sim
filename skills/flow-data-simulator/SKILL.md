@@ -39,7 +39,12 @@ for it before interviewing here:
 curl -s http://localhost:8480/api/health
 ```
 
-- **It answers:** point the user to <http://localhost:8480>. The page
+- **It answers:** point the user to <http://localhost:8480>. On a 3.0 page
+  (3.0.0 and later) **+ New plant** designs a plant of any industry: the
+  interviewer assesses the needs, confirms the plan, then the AI designs it in
+  five checked stages with a realism review (10 to 30 minutes, several hundred
+  thousand Gage tokens); **Designs** lists saved designs and starts a new plant
+  from one. Older plants keep their storyline interview. The page
   interviews them (Claude through Pulse Gage; they can attach files), shows
   the plan on **Review plan**, builds it only on their **Approve plan** click,
   hosts it inside the container (surviving restarts), and offers the demo

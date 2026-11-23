@@ -19,6 +19,7 @@
     <button type="button" role="tab" id="tab-interview" aria-selected="true" aria-controls="view-interview" title="Interview"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Interview</span></button>
     <div class="nav-label">Status</div>
     <button type="button" role="tab" id="tab-plants" aria-selected="false" aria-controls="view-plants" title="Plants"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M17 18h1"/><path d="M12 18h1"/><path d="M7 18h1"/></svg><span>Plants</span></button>
+    <button type="button" role="tab" id="tab-designs" aria-selected="false" aria-controls="view-designs" title="Designs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg><span>Designs</span></button>
   </nav>
   <div class="nav-foot">
     <div class="instance" id="instance-info" role="dialog" aria-label="Instance info" hidden><dl class="kv" id="instance-facts"></dl></div>
@@ -47,7 +48,7 @@
 <main id="view-interview" class="view" role="tabpanel" aria-labelledby="tab-interview">
   <header class="page-head">
     <div class="head-row"><h1>Interview</h1><span class="plant-context" id="plant-context" hidden></span></div>
-    <p>Tell the interviewer who will watch the demo and what costs them the most. It picks storylines, previews a matching plant, and builds it once you approve.</p></header>
+    <p id="interview-intro">Tell the interviewer what the demo must show and to whom. It designs a plant of your industry in five checked stages, has it reviewed for realism, previews it, and builds it once you approve.</p></header>
   <div class="interview-grid" id="interview-grid">
   <section class="chat" aria-label="Interview">
     <div class="messages" id="messages" aria-live="polite"></div>
@@ -73,7 +74,9 @@
       <div class="downloads" id="live-downloads"></div>
     </section>
 
-    <section class="card">
+    <section class="design-plan" id="design-plan" aria-label="The plant design" hidden></section>
+
+    <section class="card" id="storylines-card">
       <div class="eyebrow">Storylines</div>
       <div id="storylines"><p class="muted">The interviewer picks storylines from the library once it knows your audience.</p></div>
     </section>
@@ -164,6 +167,26 @@
     </div>
   </section>
   <p class="error" id="plants-error" hidden></p>
+</main>
+
+<main id="view-designs" class="view" role="tabpanel" aria-labelledby="tab-designs" hidden>
+  <div id="designs-overview">
+    <header class="page-head"><h1>Designs</h1><p>Every plant design the interviewer made, with each stage and realism review stored. Open one to read it, or start a new plant from it.</p></header>
+    <div class="toolbar">
+      <label class="filter"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input type="search" id="design-filter" placeholder="Filter by plant or industry…" aria-label="Filter designs" autocomplete="off"></label>
+    </div>
+    <div class="list" id="designs" aria-live="polite"></div>
+  </div>
+  <section id="design-detail" aria-labelledby="design-name" hidden>
+    <header class="page-head detail-head">
+      <button type="button" class="back" id="design-back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>All designs</button>
+      <div class="detail-title"><h1 id="design-name"></h1><span class="badge" id="design-badge"></span></div>
+      <p id="design-sub"></p>
+      <div class="detail-actions"><button type="button" class="primary" id="design-start">Start from this</button></div>
+    </header>
+    <div class="design-plan" id="design-detail-plan"></div>
+  </section>
+  <p class="error" id="designs-error" hidden></p>
 </main>
 
 </div>

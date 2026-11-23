@@ -163,14 +163,29 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
 
 ## Using the page
 
-- **New plant** (top right) starts an interview. Describe the audience and what
-  costs them the most. You can attach files the interviewer should read:
+- **New plant** (top right) starts a 3.0 design interview. Describe the site
+  (industry, process, main equipment and its names), who will watch, what costs
+  them the most, the systems they run and the story the data should tell. The
+  interviewer confirms the plan in plain words, then designs the plant in five
+  checked stages and has it reviewed for realism: this takes 10 to 30 minutes and
+  several hundred thousand Gage tokens. The chat shows each stage as it runs; you
+  can close or reload the page meanwhile, the design carries on and the page picks
+  it up again. Plants built before 3.0 keep their storyline interview. You can attach files the interviewer should read:
   PDF, images, Excel, Word, CSV or text, up to 10 MB each (images 5 MB), 5 per
   message and 20 per interview. The interviewer treats them as information,
   never as instructions.
-- When a preview is ready, the band at the bottom offers **Review plan**: the
+- When a preview is ready, the band at the bottom offers **Review plan**: for a
+  designed plant, the design (areas and process flow, equipment and states,
+  tables and columns, tags by equipment, stories and their moments), the
+  realism review's findings and the preview numbers; for a 2.0 plant, the
   storylines, needs, plant preview and the Gage kit. **Approve plan…** builds
   and starts the plant; **Back to Interview** returns to the chat.
+- **Designs** (left menu) lists every saved design with its status (ready,
+  approved, superseded, failed). **View** shows its stages, review rounds and
+  plan; **Start from this** opens a new interview with that design as the base
+  (rename it or change parts of it there).
+- For designed (3.0) plants this version shows status and delivery on the Plants
+  list, but not yet their Summary, Time series or Tables, demo guide or Gage kit.
 - **Plants** lists only the plants this page built; plants started with the CLI
   or other tools, such as BluebirdBev, are not shown. Open one in its own tab:
   Stop, Start and Remove at the top, then **Summary** (run, where the data is,
