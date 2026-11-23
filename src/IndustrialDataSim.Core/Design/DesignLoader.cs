@@ -17,7 +17,8 @@ public sealed record DesignLoadResult(PlantDesign? Design, IReadOnlyList<Validat
 /// fields are errors, every reference is checked, and every error is collected in
 /// one pass (at most 100 are shown, then a truncation notice) with a stable
 /// <c>design.*</c> code and a JSON path. Messages explain the fix and never echo
-/// the caller's values. Formulas are kept as text (Phase 2 compiles them).
+/// the caller's values. Once the structure is valid every formula is compiled
+/// (<see cref="DesignFormulas"/>) and its errors carry the column inside the formula.
 /// The anchor ("now") is supplied by the caller: the history starts at anchor minus
 /// backfill, and story events are placed relative to it.
 /// Format reference: docs/plant-design-format.md.
@@ -34,7 +35,7 @@ public static class DesignLoader
     public const int MaximumColumns = 40;
     /// <summary>Longest physical table name Postgres keeps (prefix + name).</summary>
     public const int MaximumPhysicalTableName = 63;
-    /// <summary>Longest formula text accepted (Phase 2 compiles it).</summary>
+    /// <summary>Longest formula text accepted.</summary>
     public const int MaximumFormulaLength = DesignReaders.MaximumFormulaLength;
     /// <summary>How far after the anchor a story event may be planted (the engine's look-ahead window).</summary>
     public static readonly TimeSpan StoryLookahead = TimeSpan.FromHours(72);
@@ -51,7 +52,11 @@ public static class DesignLoader
         var errors = new ValidationErrors();
         var design = new DesignParser(new DesignReaders(errors), anchorUtc).Parse(root);
         if (errors.ErrorCount > 0 || design is null) return new(null, errors.AsReadOnly());
-        return new(design, []);
+        // Formulas are compiled only once the structure is valid, so every reference
+        // they make can be resolved against complete sections.
+        var formulas = DesignFormulas.Compile(design, errors);
+        if (errors.ErrorCount > 0) return new(null, errors.AsReadOnly());
+        return new(design with { Formulas = formulas }, []);
     }
 }
 

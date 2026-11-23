@@ -1,0 +1,198 @@
+using IndustrialDataSim.Core.Formula;
+using IndustrialDataSim.Core.Validation;
+
+namespace IndustrialDataSim.Core.Design;
+
+/// <summary>
+/// Every formula of a loaded design, compiled, by JSON path. Signals are also listed in
+/// an evaluation order where each signal comes after the signals it reads at the same
+/// instant (the loader rejects cycles, so the order always exists).
+/// </summary>
+public sealed class DesignFormulaSet
+{
+    internal DesignFormulaSet(IReadOnlyDictionary<string, CompiledFormula> byPath, IReadOnlyList<string> signalOrder)
+    {
+        ByPath = byPath;
+        SignalOrder = signalOrder;
+    }
+
+    /// <summary>Compiled formulas by the JSON path of their field (<see cref="FormulaText.Path"/>).</summary>
+    public IReadOnlyDictionary<string, CompiledFormula> ByPath { get; }
+
+    /// <summary>Signal tags, each after the tags its formula reads at the same instant.</summary>
+    public IReadOnlyList<string> SignalOrder { get; }
+
+    /// <summary>The compiled form of a formula field.</summary>
+    public CompiledFormula Get(FormulaText formula) => ByPath[formula.Path];
+}
+
+/// <summary>
+/// The loader hook (Phase 2): after the structural checks pass, compiles every formula
+/// of the design with the scope of its field (what it may reference, the kind and unit
+/// it must produce) and reports <c>design.formula.*</c> errors at the field's JSON path
+/// with the column inside the formula. Then checks that signals do not read each other
+/// in a cycle at the same instant.
+/// </summary>
+internal static class DesignFormulas
+{
+    private const int MaximumCycleReports = 10;
+
+    public static DesignFormulaSet Compile(PlantDesign design, ValidationErrors errors)
+    {
+        var catalog = FormulaCatalog.FromDesign(design);
+        var compiled = new Dictionary<string, CompiledFormula>(StringComparer.Ordinal);
+
+        void Add(FormulaText formula, IFormulaScope scope, FormulaExpectation expected, string? identity = null)
+        {
+            var result = FormulaCompiler.Compile(formula.Text, formula.Path, identity ?? formula.Path, scope, expected);
+            if (result.Formula is { } ok) compiled[formula.Path] = ok;
+            foreach (var diagnostic in result.Errors) errors.Add(diagnostic.ToValidationError());
+        }
+
+        // An asset's own fields may read self, op (its operation), failure and workOrder.
+        FormulaScope AssetScope(string asset, string description) => new(catalog, description)
+        {
+            Allowed = FormulaReferences.Self | FormulaReferences.Operation | FormulaReferences.Failure | FormulaReferences.WorkOrder,
+            SelfAsset = asset
+        };
+
+        foreach (var asset in design.Assets)
+            foreach (var transition in asset.Transitions)
+            {
+                var scope = AssetScope(asset.Id, "a transition");
+                if (transition.When is { } when) Add(when, scope, FormulaExpectation.Condition("a transition condition (when)"));
+                if (transition.After is { } after) Add(after, scope, FormulaExpectation.DurationOf("a transition delay (after)"));
+            }
+
+        foreach (var operation in design.Operations)
+        {
+            var scope = AssetScope(operation.Asset, "an operation") with { Operation = operation.Id };
+            string Unit(string material) => catalog.Materials.GetValueOrDefault(material, "");
+            // A continuous rate is in its first consumed (else produced) material per hour;
+            // each flow is then an amount per unit of that rate (a yield such as 0.985).
+            string rateUnit = Unit(operation.Consumes.Concat(operation.Produces).First().Material);
+            foreach (var flow in operation.Consumes.Concat(operation.Produces))
+            {
+                string unit = operation.Mode == OperationMode.Continuous ? $"{Unit(flow.Material)}/{rateUnit}" : Unit(flow.Material);
+                Add(flow.Quantity, scope, FormulaExpectation.NumberIn(unit, operation.Mode == OperationMode.Continuous ? "a flow per unit of rate" : "a flow quantity"));
+            }
+            if (operation.Duration is { } duration) Add(duration, scope, FormulaExpectation.DurationOf("a batch duration"));
+            if (operation.Cycle is { } cycle) Add(cycle, scope, FormulaExpectation.DurationOf("a cycle time"));
+            if (operation.Rate is { } rate) Add(rate, scope, FormulaExpectation.NumberIn(rateUnit.Length == 0 ? "1/h" : rateUnit + "/h", "a continuous rate (per hour)"));
+            foreach (var phase in operation.Phases) Add(phase.Duration, scope, FormulaExpectation.DurationOf("a phase duration"));
+        }
+
+        foreach (var demand in design.Demand)
+        {
+            var pattern = new DesignEventPattern("demand:" + demand.Id, "demand", demand.Id, null, null);
+            var plain = new FormulaScope(catalog, "a demand generator") { Allowed = FormulaReferences.SignalHistory };
+            string? unit = demand.Material is { } material ? catalog.Materials.GetValueOrDefault(material) : null;
+            Add(demand.Quantity, plain, FormulaExpectation.NumberIn(unit, "a demand quantity"));
+            if (demand.Due is { } due) Add(due, plain, FormulaExpectation.DurationOf("a due time (from when the row is written)"));
+            var fields = plain with { Description = "a demand field", Allowed = FormulaReferences.SignalHistory | FormulaReferences.Event | FormulaReferences.Ids, Event = pattern };
+            var table = catalog.Tables[demand.Table];
+            foreach (var (column, formula) in demand.Fields)
+                Add(formula, fields, ColumnExpectation(table, column));
+        }
+
+        foreach (var failure in design.Failures)
+        {
+            Add(failure.Mttr, AssetScope(failure.Asset, "a repair time"), FormulaExpectation.DurationOf("a repair time (mttr)"));
+            foreach (var symptom in failure.Symptoms)
+            {
+                var signal = catalog.Signals[symptom.Signal];
+                Add(symptom.Change, AssetScope(failure.Asset, "a symptom") with { Failure = failure.Id },
+                    FormulaExpectation.NumberIn(signal.Unit, "a symptom change (added to the signal)"));
+            }
+        }
+
+        foreach (var rule in design.Rules)
+        {
+            var eventScope = EventScope(design, catalog, rule.On, "a rule");
+            var scope = eventScope with { RowTable = rule.Table, Allowed = eventScope.Allowed | FormulaReferences.Row | FormulaReferences.Ids };
+            var table = catalog.Tables[rule.Table];
+            Add(rule.Key, scope, ColumnExpectation(table, table.Key) with { Description = "the rule's key" });
+            foreach (var (column, formula) in rule.Set) Add(formula, scope, ColumnExpectation(table, column));
+            if (rule.When is { } when) Add(when, scope, FormulaExpectation.Condition("a rule condition (when)"));
+        }
+
+        foreach (var signal in design.Signals)
+        {
+            var scope = signal.Asset is { } asset ? AssetScope(asset, "a signal formula") : new FormulaScope(catalog, "a site signal formula");
+            Add(signal.Formula, scope, FormulaExpectation.Signal(signal.Type, signal.Unit, "the signal"), "signal:" + signal.Tag);
+        }
+
+        foreach (var check in design.Quality)
+        {
+            var scope = EventScope(design, catalog, check.On, "a quality check");
+            foreach (var parameter in check.Parameters)
+                Add(parameter.Value, scope, FormulaExpectation.NumberIn(parameter.Unit, "a quality result"));
+            if (check.OnFail is { } fail) Add(fail.Release, scope, FormulaExpectation.DurationOf("a hold release time"));
+        }
+
+        var kpiScope = new FormulaScope(catalog, "a KPI") { Allowed = FormulaReferences.Kpi | FormulaReferences.SignalHistory };
+        foreach (var kpi in design.Kpis) Add(kpi.Formula, kpiScope, FormulaExpectation.NumberIn(kpi.Unit, "the KPI"));
+
+        var order = CheckSignalCycles(design, compiled, errors);
+        return new DesignFormulaSet(compiled, order);
+    }
+
+    private static FormulaExpectation ColumnExpectation(FormulaTableInfo table, string column)
+    {
+        var info = table.Columns[column];
+        return FormulaExpectation.Column(info.Type, info.Unit, $"column {column} of {table.Name}");
+    }
+
+    /// <summary>
+    /// The scope of a formula triggered by an event: event.* always; the event's asset
+    /// (self, op, failure, workOrder) when the pattern determines one; signal history.
+    /// </summary>
+    private static FormulaScope EventScope(PlantDesign design, FormulaCatalog catalog, DesignEventPattern pattern, string description)
+    {
+        string? asset = FormulaCatalog.EventAsset(design, pattern);
+        var allowed = FormulaReferences.Event | FormulaReferences.SignalHistory;
+        if (asset is not null) allowed |= FormulaReferences.Self | FormulaReferences.Operation | FormulaReferences.Failure | FormulaReferences.WorkOrder;
+        return new FormulaScope(catalog, description) { Allowed = allowed, SelfAsset = asset, Event = pattern };
+    }
+
+    /// <summary>
+    /// Signals that read each other at the same instant (A reads B, B reads A) could
+    /// never be evaluated. Each cycle is reported once at the formula that closes it,
+    /// with the column of the reference and the whole path. Returns the evaluation order.
+    /// </summary>
+    private static List<string> CheckSignalCycles(PlantDesign design, Dictionary<string, CompiledFormula> compiled, ValidationErrors errors)
+    {
+        var formulas = design.Signals.Where(s => compiled.ContainsKey(s.Formula.Path)).ToDictionary(s => s.Tag, s => compiled[s.Formula.Path], StringComparer.Ordinal);
+        var state = new Dictionary<string, int>(StringComparer.Ordinal); // 1 visiting, 2 done
+        var stack = new List<string>();
+        var order = new List<string>();
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+
+        void Visit(string tag)
+        {
+            state[tag] = 1;
+            stack.Add(tag);
+            foreach (var reference in formulas[tag].Signals)
+            {
+                if (!formulas.ContainsKey(reference.Tag)) continue;
+                int seen = state.GetValueOrDefault(reference.Tag);
+                if (seen == 0) Visit(reference.Tag);
+                else if (seen == 1)
+                {
+                    var cycle = stack.Skip(stack.IndexOf(reference.Tag)).Append(reference.Tag).ToList();
+                    string key = string.Join("|", cycle.Skip(1).Order(StringComparer.Ordinal));
+                    if (reported.Count < MaximumCycleReports && reported.Add(key))
+                        errors.Add(new FormulaDiagnostic("design.formula.cycle", formulas[tag].Path, reference.Column,
+                            $"Signals read each other at the same instant: {string.Join(" -> ", cycle)}. Break the cycle by reading one of them as its last sample, for example previous(signal(\"{reference.Tag}\"), 0).").ToValidationError());
+                }
+            }
+            stack.RemoveAt(stack.Count - 1);
+            state[tag] = 2;
+            order.Add(tag);
+        }
+
+        foreach (var signal in design.Signals)
+            if (formulas.ContainsKey(signal.Tag) && state.GetValueOrDefault(signal.Tag) == 0) Visit(signal.Tag);
+        return order;
+    }
+}

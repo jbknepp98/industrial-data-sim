@@ -37,8 +37,9 @@ the AI in the interview. Plants described on this page keep the 2.0 engine. The
 design format, its core tables and every loader error code are documented in
 [plant-design-format.md](plant-design-format.md); the first hand-written design is
 [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json).
-Status (phase 1 of `docs/11232026_any-plant-design-engine/plan.md`): the format and
-its loader exist; formulas are not yet compiled and nothing runs a design yet.
+Status (phases 1-2 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
+its loader and the formula language exist (every formula is compiled when a design
+loads); nothing runs a design yet.
 
 ## Commands
 

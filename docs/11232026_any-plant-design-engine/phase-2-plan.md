@@ -103,16 +103,26 @@ hang (> 50 ms) or allocate unboundedly. Steel fixture compiles with zero errors.
 <success-criteria>
 
 <automated-verification>
-- [ ] Build with no new warnings
-- [ ] `--filter "FullyQualifiedName~Formula"` passes; full suite passes (1.x expression tests unchanged)
+- [x] Build with no new warnings
+- [x] `--filter "FullyQualifiedName~Formula"` passes; full suite passes (1.x expression tests unchanged)
 </automated-verification>
 
 <end-to-end-verification>
-- [ ] Evaluate ten steel formulas over a fake context across 24 h and check the ranges are physical (tap temperature 1580-1680 °C, cast speed 0.8-1.8 m/min)
-- [ ] Break five fixture formulas (syntax, unit mismatch `degC + bar`, unknown signal, cycle, budget): each error has code, path and column
-- [ ] Docs examples are copied into a test and compile
+- [x] Evaluate ten steel formulas over a fake context across 24 h and check the ranges are physical (tap temperature 1580-1680 °C, cast speed 0.8-1.8 m/min)
+- [x] Break five fixture formulas (syntax, unit mismatch `degC + bar`, unknown signal, cycle, budget): each error has code, path and column
+- [x] Docs examples are copied into a test and compile
 
 **Verification Agent Team** runs the items above and reports per item.
+
+Done (November 23, 2026): `FormulaTests.SteelSignalsStayPhysicalOverADay` (tap 1600.7-1650.7 °C,
+cast speed 1.05-1.45 m/min while casting), `FormulaTests.FiveBrokenFixtureFormulasAreAllReportedInOneLoad`
+(syntax, unit `degC + bar`, unknown signal, cycle, budget; each with code, path and column) and
+`FormulaTests.DocumentationExamplesCompile` (the examples table in docs/plant-design-format.md).
+Deviations from the specification above, with reasons, are listed in the Formulas section of
+docs/plant-design-format.md: `sum_last` is `sumLast` (one camelCase style), `minutesInState` and
+`time.minutesInState` are durations (compare with `30m`), and the library adds `normal`,
+`lognormal`, `oneOf`, `if`, `lookup`, `latest`, `mean`, `integral` and KPI aggregates the
+steel fixture needs.
 </end-to-end-verification>
 
 </success-criteria>

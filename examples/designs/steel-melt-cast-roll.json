@@ -41,13 +41,13 @@
       ],
       "initialState": "melting",
       "transitions": [
-        { "from": "idle", "to": "melting", "when": "buffer.tap_ladles.free >= 150" },
-        { "from": "melting", "to": "blocked", "when": "buffer.tap_ladles.free < 150 and operation.eaf_heat.done" },
-        { "from": "blocked", "to": "melting", "when": "buffer.tap_ladles.free >= 150" },
+        { "from": "idle", "to": "melting", "when": "buffer('tap_ladles').free >= 150" },
+        { "from": "melting", "to": "blocked", "when": "buffer('tap_ladles').free < 150 and op.done" },
+        { "from": "blocked", "to": "melting", "when": "buffer('tap_ladles').free >= 150" },
         { "from": "melting", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "idle", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "idle", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "idle", "when": "workOrder.completed" }
       ]
     },
     {
@@ -61,11 +61,11 @@
       ],
       "initialState": "treating",
       "transitions": [
-        { "from": "waiting", "to": "treating", "when": "buffer.tap_ladles.level >= 150 and buffer.ladle_queue.free >= 150" },
-        { "from": "treating", "to": "waiting", "when": "operation.lf_treat.done and (buffer.tap_ladles.level < 150 or buffer.ladle_queue.free < 150)" },
+        { "from": "waiting", "to": "treating", "when": "buffer('tap_ladles').level >= 150 and buffer('ladle_queue').free >= 150" },
+        { "from": "treating", "to": "waiting", "when": "op.done and (buffer('tap_ladles').level < 150 or buffer('ladle_queue').free < 150)" },
         { "from": "treating", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "waiting", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "waiting", "when": "workOrder.completed" }
       ]
     },
     {
@@ -80,13 +80,13 @@
       ],
       "initialState": "casting",
       "transitions": [
-        { "from": "casting", "to": "waiting_ladle", "when": "buffer.ladle_queue.level < 1" },
+        { "from": "casting", "to": "waiting_ladle", "when": "buffer('ladle_queue').level < 1" },
         { "from": "waiting_ladle", "to": "turnaround", "after": "20m", "priority": 1 },
-        { "from": "waiting_ladle", "to": "casting", "when": "buffer.ladle_queue.level >= 150", "priority": 2 },
-        { "from": "turnaround", "to": "casting", "when": "buffer.ladle_queue.level >= 150", "after": "normal(75m, 10m)" },
+        { "from": "waiting_ladle", "to": "casting", "when": "buffer('ladle_queue').level >= 150", "priority": 2 },
+        { "from": "turnaround", "to": "casting", "when": "buffer('ladle_queue').level >= 150", "after": "normal(75m, 10m)" },
         { "from": "casting", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "turnaround", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "turnaround", "when": "workOrder.completed" }
       ]
     },
     {
@@ -102,7 +102,7 @@
         { "from": "in_use", "to": "preheat", "after": "normal(14h, 1h)" },
         { "from": "preheat", "to": "in_use", "after": "90m" },
         { "from": "in_use", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "preheat", "when": "work_order.completed" }
+        { "from": "down", "to": "preheat", "when": "workOrder.completed" }
       ]
     },
     {
@@ -117,13 +117,13 @@
       ],
       "initialState": "heating",
       "transitions": [
-        { "from": "heating", "to": "starved", "when": "buffer.slab_yard.level < 25" },
-        { "from": "starved", "to": "heating", "when": "buffer.slab_yard.level >= 100" },
-        { "from": "heating", "to": "soaking", "when": "buffer.furnace_discharge.free < 25" },
-        { "from": "soaking", "to": "heating", "when": "buffer.furnace_discharge.free >= 25" },
+        { "from": "heating", "to": "starved", "when": "buffer('slab_yard').level < 25" },
+        { "from": "starved", "to": "heating", "when": "buffer('slab_yard').level >= 100" },
+        { "from": "heating", "to": "soaking", "when": "buffer('furnace_discharge').free < 25" },
+        { "from": "soaking", "to": "heating", "when": "buffer('furnace_discharge').free >= 25" },
         { "from": "heating", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "heating", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "heating", "when": "workOrder.completed" }
       ]
     },
     {
@@ -136,11 +136,11 @@
       ],
       "initialState": "rolling",
       "transitions": [
-        { "from": "rolling", "to": "starved", "when": "buffer.furnace_discharge.level < 1" },
-        { "from": "starved", "to": "rolling", "when": "buffer.furnace_discharge.level >= 25" },
+        { "from": "rolling", "to": "starved", "when": "buffer('furnace_discharge').level < 1" },
+        { "from": "starved", "to": "rolling", "when": "buffer('furnace_discharge').level >= 25" },
         { "from": "rolling", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "rolling", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "rolling", "when": "workOrder.completed" }
       ]
     },
     {
@@ -155,13 +155,13 @@
       ],
       "initialState": "rolling",
       "transitions": [
-        { "from": "rolling", "to": "starved", "when": "buffer.transfer_table.level < 1" },
-        { "from": "starved", "to": "rolling", "when": "buffer.transfer_table.level >= 25" },
+        { "from": "rolling", "to": "starved", "when": "buffer('transfer_table').level < 1" },
+        { "from": "starved", "to": "rolling", "when": "buffer('transfer_table').level >= 25" },
         { "from": "rolling", "to": "roll_change", "after": "normal(4h, 20m)" },
         { "from": "roll_change", "to": "rolling", "after": "normal(25m, 4m)" },
         { "from": "rolling", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "roll_change", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "roll_change", "when": "workOrder.completed" }
       ]
     },
     {
@@ -174,11 +174,11 @@
       ],
       "initialState": "coiling",
       "transitions": [
-        { "from": "coiling", "to": "idle", "when": "buffer.runout_table.level < 1" },
-        { "from": "idle", "to": "coiling", "when": "buffer.runout_table.level >= 20" },
+        { "from": "coiling", "to": "idle", "when": "buffer('runout_table').level < 1" },
+        { "from": "idle", "to": "coiling", "when": "buffer('runout_table').level >= 20" },
         { "from": "coiling", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "down", "to": "repair", "when": "work_order.started" },
-        { "from": "repair", "to": "idle", "when": "work_order.completed" }
+        { "from": "down", "to": "repair", "when": "workOrder.started" },
+        { "from": "repair", "to": "idle", "when": "workOrder.completed" }
       ]
     }
   ],
@@ -212,8 +212,8 @@
     },
     {
       "id": "lf_treat", "asset": "LF1", "mode": "batch", "runsIn": ["treating"],
-      "consumes": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "lot.input.quantity" } ],
-      "produces": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": "lot.input.quantity * 0.995" } ],
+      "consumes": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "min(buffer('tap_ladles').level, 152)" } ],
+      "produces": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": "op.consumed('liquid_steel') * 0.995" } ],
       "duration": "normal(40m, 5m)",
       "phases": [
         { "id": "arrive", "name": "Arrival temperature and sample", "duration": "3m" },
@@ -226,7 +226,7 @@
       "id": "cc_cast", "asset": "CC1", "mode": "continuous", "runsIn": ["casting"],
       "consumes": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": 1 } ],
       "produces": [ { "material": "slab", "buffer": "slab_yard", "quantity": 0.985 } ],
-      "rate": "2 * signal('Cast.CC1.CastSpeedMpm') * 60 * 0.150 * order.current.width_mm / 1000 * 7.6",
+      "rate": "self.strands * signal('Cast.CC1.CastSpeedMpm') * 150 [mm] * latest('rolling_schedule', 'width_mm', 1250) * 7.6 [t/m3]",
       "lotPrefix": "S"
     },
     {
@@ -250,7 +250,7 @@
     {
       "id": "dc_coil", "asset": "DC1", "mode": "discrete", "runsIn": ["coiling"],
       "consumes": [ { "material": "strip", "buffer": "runout_table", "quantity": "uniform(18, 28)" } ],
-      "produces": [ { "material": "coil", "buffer": "coil_yard", "quantity": "consumed('strip')" } ],
+      "produces": [ { "material": "coil", "buffer": "coil_yard", "quantity": "op.consumed('strip')" } ],
       "cycle": "normal(5m30s, 30s)",
       "lotPrefix": "C"
     }
@@ -260,21 +260,29 @@
       "id": "customer_orders", "kind": "orders", "table": "customer_orders", "every": "3h",
       "quantity": "round(uniform(200, 1200), -1)", "material": "coil", "due": "uniform(7d, 28d)",
       "fields": {
-        "customer": "pick('Gulf Coast Fabricators', 'Lone Star Pipe & Tube', 'Coastal Auto Stampings', 'Brazos Service Center', 'Permian Tank Works')",
-        "grade": "pick('ASTM A36', 'SAE 1010', 'HSLA Gr50', 'API 5L X52')",
-        "width_mm": "pick(1000, 1220, 1250, 1500, 1525)",
-        "gauge_mm": "pick(2.0, 2.5, 3.2, 4.8, 6.4, 9.5)",
-        "status": "'open'"
+        "customer": "choice('Gulf Coast Fabricators', 'Lone Star Pipe & Tube', 'Coastal Auto Stampings', 'Brazos Service Center', 'Permian Tank Works')",
+        "grade": "choice('ASTM A36', 'SAE 1010', 'HSLA Gr50', 'API 5L X52')",
+        "width_mm": "choice(1000, 1220, 1250, 1500, 1525)",
+        "gauge_mm": "choice(2.0, 2.5, 3.2, 4.8, 6.4, 9.5)",
+        "status": "'open'",
+        "order_id": "id('CO')",
+        "quantity_t": "event.quantity",
+        "rolled_t": 0,
+        "ordered_utc": "time.now",
+        "due_utc": "time.now + event.due"
       }
     },
     {
       "id": "rolling_rounds", "kind": "calendar", "table": "rolling_schedule", "every": "4h",
       "quantity": "round(uniform(700, 950), -1)",
       "fields": {
-        "grade": "order.next.grade",
-        "width_mm": "order.next.width_mm",
-        "gauge_mm": "order.next.gauge_mm",
-        "status": "'planned'"
+        "grade": "latest('customer_orders', 'grade', 'ASTM A36')",
+        "width_mm": "latest('customer_orders', 'width_mm', 1250)",
+        "gauge_mm": "latest('customer_orders', 'gauge_mm', 3.2)",
+        "status": "'planned'",
+        "round_id": "id('RR')",
+        "tons_planned": "event.quantity",
+        "planned_start_utc": "time.now"
       }
     }
   ],
@@ -315,7 +323,7 @@
     {
       "id": "eaf_arm_hydraulics", "asset": "EAF1", "name": "Electrode arm hydraulic leak", "mtbf": 320, "mttr": "lognormal(95m, 30m)",
       "skill": "hydraulics", "detection": 2, "category": "unplanned",
-      "symptoms": [ { "signal": "Melt.EAF1.ArmHydPressureBar", "change": "-18 * warning", "leadHours": 6 } ]
+      "symptoms": [ { "signal": "Melt.EAF1.ArmHydPressureBar", "change": "-18 * failure.warning", "leadHours": 6 } ]
     },
     {
       "id": "eaf_electrode_break", "asset": "EAF1", "name": "Electrode column break", "mtbf": 180, "mttr": "normal(35m, 8m)",
@@ -328,7 +336,7 @@
     {
       "id": "cc_segment_bearing", "asset": "CC1", "name": "Segment 6 roll bearing seizure", "mtbf": 650, "mttr": "normal(4h, 40m)",
       "skill": "mechanical", "detection": 10, "category": "unplanned",
-      "symptoms": [ { "signal": "Cast.CC1.Seg6BearingTempC", "change": "25 * warning", "leadHours": 36 } ]
+      "symptoms": [ { "signal": "Cast.CC1.Seg6BearingTempC", "change": "25 * failure.warning", "leadHours": 36 } ]
     },
     {
       "id": "tundish_nozzle_clog", "asset": "TUN1", "name": "Submerged entry nozzle clogging", "mtbf": 140, "mttr": "normal(45m, 10m)",
@@ -341,7 +349,7 @@
     {
       "id": "fm1_work_roll_bearing", "asset": "FM1", "name": "F3 work-roll chock bearing failure", "mtbf": 450, "mttr": "normal(3h, 30m)",
       "skill": "mechanical", "detection": 5, "category": "unplanned",
-      "symptoms": [ { "signal": "Roll.FM1.F3BearingVibMmS", "change": "6 * warning ^ 2", "leadHours": 48 } ]
+      "symptoms": [ { "signal": "Roll.FM1.F3BearingVibMmS", "change": "6 * pow(failure.warning, 2)", "leadHours": 48 } ]
     },
     {
       "id": "dc1_mandrel_drive", "asset": "DC1", "name": "Mandrel drive fault", "mtbf": 700, "mttr": "normal(70m, 15m)",
@@ -456,111 +464,111 @@
   },
   "rules": [
     {
-      "id": "heat_tapped", "on": "operation.finished:eaf_heat", "table": "heats", "action": "insert", "key": "lot.id",
+      "id": "heat_tapped", "on": "operation.finished:eaf_heat", "table": "heats", "action": "insert", "key": "event.lot",
       "set": {
-        "furnace_id": "asset.id",
-        "grade": "order.current.grade",
-        "scrap_charged_t": "consumed('scrap')",
-        "tap_weight_t": "lot.quantity",
+        "furnace_id": "event.asset",
+        "grade": "latest('rolling_schedule', 'grade', 'ASTM A36')",
+        "scrap_charged_t": "event.consumed('scrap')",
+        "tap_weight_t": "event.produced('liquid_steel')",
         "tap_temp_c": "signal('Melt.EAF1.TapTempC')",
-        "power_on_minutes": "phase_minutes('bore_in') + phase_minutes('meltdown') + phase_minutes('refine')",
-        "tap_to_tap_minutes": "minutes_since(previous.finished)",
-        "energy_mwh": "integral('Melt.EAF1.PowerMW') / 60",
-        "oxygen_nm3": "consumed('oxygen')",
-        "tapped_utc": "now"
+        "power_on_minutes": "event.phaseTime('bore_in') + event.phaseTime('meltdown') + event.phaseTime('refine')",
+        "tap_to_tap_minutes": "event.duration",
+        "energy_mwh": "integral('Melt.EAF1.PowerMW', event.duration)",
+        "oxygen_nm3": "event.consumed('oxygen')",
+        "tapped_utc": "time.now"
       }
     },
     {
-      "id": "lf_samples", "on": "quality.result:lf_final_chemistry", "table": "heat_chemistry", "action": "insert", "key": "lot.id + '-lf_final'",
+      "id": "lf_samples", "on": "quality.result:lf_final_chemistry", "table": "heat_chemistry", "action": "insert", "key": "event.lot + '-lf_final'",
       "set": {
-        "heat_id": "lot.id", "sample_point": "'lf_final'",
-        "carbon_pct": "result('C')", "manganese_pct": "result('Mn')", "silicon_pct": "result('Si')",
-        "phosphorus_pct": "result('P')", "sulfur_pct": "result('S')", "in_spec": "result.passed", "sampled_utc": "now"
+        "heat_id": "event.lot", "sample_point": "'lf_final'",
+        "carbon_pct": "event.result('C')", "manganese_pct": "event.result('Mn')", "silicon_pct": "event.result('Si')",
+        "phosphorus_pct": "event.result('P')", "sulfur_pct": "event.result('S')", "in_spec": "event.passed", "sampled_utc": "time.now"
       }
     },
     {
-      "id": "slab_cut", "on": "lot.created:slab", "table": "slabs", "action": "insert", "key": "lot.id",
+      "id": "slab_cut", "on": "lot.created:slab", "table": "slabs", "action": "insert", "key": "event.lot",
       "set": {
-        "heat_id": "lot.parent.id", "strand": "1 + lot.sequence % 2", "grade": "order.current.grade",
-        "width_mm": "order.current.width_mm", "thickness_mm": 150, "length_m": "uniform(9.5, 11.0)",
-        "weight_t": "lot.quantity", "cast_utc": "now", "status": "'in_yard'"
+        "heat_id": "event.parentLot", "strand": "1 + event.sequence % 2", "grade": "latest('rolling_schedule', 'grade', 'ASTM A36')",
+        "width_mm": "latest('rolling_schedule', 'width_mm', 1250)", "thickness_mm": 150, "length_m": "uniform(9.5, 11.0)",
+        "weight_t": "event.quantity", "cast_utc": "time.now", "status": "'in_yard'"
       }
     },
     {
-      "id": "slab_charged", "on": "operation.started:rhf_heat", "table": "slabs", "action": "update", "key": "lot.input.id",
+      "id": "slab_charged", "on": "operation.started:rhf_heat", "table": "slabs", "action": "update", "key": "event.inputLot",
       "set": { "status": "'charged'" }
     },
     {
-      "id": "coil_made", "on": "lot.created:coil", "table": "coils", "action": "insert", "key": "lot.id",
+      "id": "coil_made", "on": "lot.created:coil", "table": "coils", "action": "insert", "key": "event.lot",
       "set": {
-        "slab_id": "lot.parent.id", "order_id": "order.current.id", "grade": "order.current.grade",
-        "gauge_mm": "mean('Roll.FM1.ExitGaugeMm', lot.duration)", "width_mm": "order.current.width_mm",
-        "weight_t": "lot.quantity", "finish_temp_c": "mean('Roll.FM1.FinishTempC', lot.duration)",
-        "coiling_temp_c": "mean('Roll.DC1.CoilingTempC', lot.duration)", "rolled_utc": "now", "status": "'released'"
+        "slab_id": "event.parentLot", "order_id": "latest('customer_orders', 'order_id', '')", "grade": "latest('rolling_schedule', 'grade', 'ASTM A36')",
+        "gauge_mm": "mean('Roll.FM1.ExitGaugeMm', event.duration)", "width_mm": "latest('rolling_schedule', 'width_mm', 1250)",
+        "weight_t": "event.quantity", "finish_temp_c": "mean('Roll.FM1.FinishTempC', event.duration)",
+        "coiling_temp_c": "mean('Roll.DC1.CoilingTempC', event.duration)", "rolled_utc": "time.now", "status": "'released'"
       }
     },
     {
-      "id": "order_progress", "on": "lot.created:coil", "table": "customer_orders", "action": "update", "key": "order.current.id",
-      "set": { "rolled_t": "row.rolled_t + lot.quantity", "status": "if(row.rolled_t + lot.quantity >= row.quantity_t, 'complete', 'rolling')" }
+      "id": "order_progress", "on": "lot.created:coil", "table": "customer_orders", "action": "update", "key": "latest('customer_orders', 'order_id', '')",
+      "set": { "rolled_t": "row.rolled_t + event.quantity", "status": "row.rolled_t + event.quantity >= row.quantity_t ? 'complete' : 'rolling'" }
     },
     {
       "id": "late_orders", "on": "timer:1h", "table": "customer_orders", "action": "update", "key": "row.order_id",
-      "when": "row.status != 'complete' and now > row.due_utc",
+      "when": "row.status != 'complete' and time.now > row.due_utc",
       "set": { "status": "'late'" }
     }
   ],
   "signals": [
-    { "tag": "Melt.EAF1.State", "asset": "EAF1", "name": "EAF1 state", "type": "text", "sample": "1m", "formula": "asset.state" },
+    { "tag": "Melt.EAF1.State", "asset": "EAF1", "name": "EAF1 state", "type": "text", "sample": "1m", "formula": "self.state" },
     { "tag": "Melt.EAF1.PowerMW", "asset": "EAF1", "name": "EAF1 active power", "unit": "MW", "type": "number", "sample": "10s",
-      "formula": "if(phase in ('bore_in', 'meltdown'), 98, if(phase == 'refine', 82, 0))", "noise": { "kind": "gaussian", "amount": 4 }, "range": [0, 140] },
+      "formula": "oneOf(op.phase, 'bore_in', 'meltdown') ? 98 : op.phase == 'refine' ? 82 : 0", "noise": { "kind": "gaussian", "amount": 4 }, "range": [0, 140] },
     { "tag": "Melt.EAF1.ElectrodeCurrentKA", "asset": "EAF1", "name": "EAF1 mean electrode current", "unit": "kA", "type": "number", "sample": "10s",
-      "formula": "signal('Melt.EAF1.PowerMW') * 0.62", "noise": { "kind": "gaussian", "amount": 2.5 }, "range": [0, 90] },
+      "formula": "signal('Melt.EAF1.PowerMW') * 0.62 [kA/MW]", "noise": { "kind": "gaussian", "amount": 2.5 }, "range": [0, 90] },
     { "tag": "Melt.EAF1.TapTempC", "asset": "EAF1", "name": "EAF1 tap temperature", "unit": "degC", "type": "number", "sample": "1m",
-      "formula": "hold_last(if(phase == 'tap', normal(1625, 12), previous))", "range": [1500, 1700] },
+      "formula": "op.phase == 'tap' and previous(op.phase, '') != 'tap' ? normal(1625, 12) : previous(signal('Melt.EAF1.TapTempC'), 1620)", "range": [1500, 1700] },
     { "tag": "Melt.EAF1.ArmHydPressureBar", "asset": "EAF1", "name": "EAF1 electrode arm hydraulic pressure", "unit": "bar", "type": "number", "sample": "10s",
       "formula": "165", "noise": { "kind": "gaussian", "amount": 1.5 }, "range": [0, 250] },
     { "tag": "Melt.EAF1.OffgasCOPct", "asset": "EAF1", "name": "EAF1 off-gas CO", "unit": "%", "type": "number", "sample": "30s",
-      "formula": "if(phase == 'meltdown', 22, if(phase == 'refine', 30, 3))", "noise": { "kind": "gaussian", "amount": 2 }, "range": [0, 60] },
+      "formula": "op.phase == 'meltdown' ? 22 : op.phase == 'refine' ? 30 : 3", "noise": { "kind": "gaussian", "amount": 2 }, "range": [0, 60] },
     { "tag": "Melt.LF1.SteelTempC", "asset": "LF1", "name": "LF1 steel temperature", "unit": "degC", "type": "number", "sample": "30s",
-      "formula": "ramp(1585, 1600, phase_fraction)", "noise": { "kind": "gaussian", "amount": 3 }, "range": [1500, 1680] },
+      "formula": "lerp(1585, 1600, op.progress)", "noise": { "kind": "gaussian", "amount": 3 }, "range": [1500, 1680] },
     { "tag": "Melt.LF1.ArgonFlowNm3h", "asset": "LF1", "name": "LF1 argon stirring flow", "unit": "Nm3/h", "type": "number", "sample": "30s",
-      "formula": "if(phase == 'trim', 35, if(asset.category == 'running', 12, 0))", "noise": { "kind": "uniform", "amount": 2 }, "range": [0, 60] },
-    { "tag": "Cast.CC1.State", "asset": "CC1", "name": "CC1 state", "type": "text", "sample": "1m", "formula": "asset.state" },
+      "formula": "op.phase == 'trim' ? 35 : self.category == 'running' ? 12 : 0", "noise": { "kind": "uniform", "amount": 2 }, "range": [0, 60] },
+    { "tag": "Cast.CC1.State", "asset": "CC1", "name": "CC1 state", "type": "text", "sample": "1m", "formula": "self.state" },
     { "tag": "Cast.CC1.CastSpeedMpm", "asset": "CC1", "name": "CC1 casting speed", "unit": "m/min", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', clamp(1.05 + 0.4 * buffer.ladle_queue.fill, 1.0, 1.6), 0)", "noise": { "kind": "gaussian", "amount": 0.01 }, "range": [0, 1.8] },
+      "formula": "self.category == 'running' ? clamp(1.05 + 0.4 * buffer('ladle_queue').fraction, 1.0, 1.6) : 0", "noise": { "kind": "gaussian", "amount": 0.01 }, "range": [0, 1.8] },
     { "tag": "Cast.CC1.MoldLevelMm", "asset": "CC1", "name": "CC1 mold level", "unit": "mm", "type": "number", "sample": "1s",
-      "formula": "if(asset.category == 'running', 90, 0)", "noise": { "kind": "gaussian", "amount": 1.2 }, "range": [0, 130] },
+      "formula": "self.category == 'running' ? 90 : 0", "noise": { "kind": "gaussian", "amount": 1.2 }, "range": [0, 130] },
     { "tag": "Cast.CC1.MoldWaterDeltaC", "asset": "CC1", "name": "CC1 mold cooling water temperature rise", "unit": "degC", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', 6 + 2 * signal('Cast.CC1.CastSpeedMpm'), 1)", "noise": { "kind": "gaussian", "amount": 0.2 }, "range": [0, 15] },
+      "formula": "self.category == 'running' ? 6 + 2 [degC*min/m] * signal('Cast.CC1.CastSpeedMpm') : 1", "noise": { "kind": "gaussian", "amount": 0.2 }, "range": [0, 15] },
     { "tag": "Cast.CC1.Seg6BearingTempC", "asset": "CC1", "name": "CC1 segment 6 bearing temperature", "unit": "degC", "type": "number", "sample": "1m",
-      "formula": "if(asset.category == 'running', 58, 40)", "noise": { "kind": "gaussian", "amount": 0.8 }, "range": [20, 130] },
+      "formula": "self.category == 'running' ? 58 : 40", "noise": { "kind": "gaussian", "amount": 0.8 }, "range": [20, 130] },
     { "tag": "Cast.TUN1.SteelTempC", "asset": "TUN1", "name": "Tundish steel temperature", "unit": "degC", "type": "number", "sample": "30s",
-      "formula": "if(asset.state == 'in_use', 1548, 1100)", "noise": { "kind": "gaussian", "amount": 2.5 }, "range": [900, 1600] },
+      "formula": "self.state == 'in_use' ? 1548 : 1100", "noise": { "kind": "gaussian", "amount": 2.5 }, "range": [900, 1600] },
     { "tag": "Cast.TUN1.WeightT", "asset": "TUN1", "name": "Tundish steel weight", "unit": "t", "type": "number", "sample": "10s",
-      "formula": "if(asset.state == 'in_use', 30, 0)", "noise": { "kind": "gaussian", "amount": 0.6 }, "range": [0, 40] },
+      "formula": "self.state == 'in_use' ? 30 : 0", "noise": { "kind": "gaussian", "amount": 0.6 }, "range": [0, 40] },
     { "tag": "Roll.RHF1.Zone5TempC", "asset": "RHF1", "name": "RHF1 soak zone temperature", "unit": "degC", "type": "number", "sample": "30s",
-      "formula": "if(asset.category == 'down', 1150, 1265)", "noise": { "kind": "gaussian", "amount": 3 }, "range": [900, 1320] },
+      "formula": "self.category == 'down' ? 1150 : 1265", "noise": { "kind": "gaussian", "amount": 3 }, "range": [900, 1320] },
     { "tag": "Roll.RHF1.DischargeTempC", "asset": "RHF1", "name": "RHF1 slab discharge temperature", "unit": "degC", "type": "number", "sample": "30s",
       "formula": "signal('Roll.RHF1.Zone5TempC') - 25", "noise": { "kind": "gaussian", "amount": 4 }, "range": [900, 1300] },
     { "tag": "Roll.RHF1.GasFlowNm3h", "asset": "RHF1", "name": "RHF1 natural gas flow", "unit": "Nm3/h", "type": "number", "sample": "30s",
-      "formula": "if(asset.category == 'running', 11500, 4000)", "noise": { "kind": "gaussian", "amount": 250 }, "range": [0, 16000] },
+      "formula": "self.category == 'running' ? 11500 : 4000", "noise": { "kind": "gaussian", "amount": 250 }, "range": [0, 16000] },
     { "tag": "Roll.RM1.ExitTempC", "asset": "RM1", "name": "RM1 transfer bar exit temperature", "unit": "degC", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', signal('Roll.RHF1.DischargeTempC') - 160, 0)", "noise": { "kind": "gaussian", "amount": 5 }, "range": [0, 1200] },
-    { "tag": "Roll.FM1.State", "asset": "FM1", "name": "FM1 state", "type": "text", "sample": "1m", "formula": "asset.state" },
+      "formula": "self.category == 'running' ? signal('Roll.RHF1.DischargeTempC') - 160 : 0", "noise": { "kind": "gaussian", "amount": 5 }, "range": [0, 1200] },
+    { "tag": "Roll.FM1.State", "asset": "FM1", "name": "FM1 state", "type": "text", "sample": "1m", "formula": "self.state" },
     { "tag": "Roll.FM1.SpeedMps", "asset": "FM1", "name": "FM1 F6 exit speed", "unit": "m/s", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', 9.5, 0)", "noise": { "kind": "gaussian", "amount": 0.15 }, "range": [0, 15] },
+      "formula": "self.category == 'running' ? 9.5 : 0", "noise": { "kind": "gaussian", "amount": 0.15 }, "range": [0, 15] },
     { "tag": "Roll.FM1.ExitGaugeMm", "asset": "FM1", "name": "FM1 exit gauge", "unit": "mm", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', order.current.gauge_mm, 0)", "noise": { "kind": "gaussian", "amount": 0.015 }, "range": [0, 12.7] },
+      "formula": "self.category == 'running' ? latest('rolling_schedule', 'gauge_mm', 3.2) : 0", "noise": { "kind": "gaussian", "amount": 0.015 }, "range": [0, 12.7] },
     { "tag": "Roll.FM1.FinishTempC", "asset": "FM1", "name": "FM1 finishing temperature", "unit": "degC", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', 870, 0)", "noise": { "kind": "gaussian", "amount": 6 }, "range": [0, 950] },
+      "formula": "self.category == 'running' ? 870 : 0", "noise": { "kind": "gaussian", "amount": 6 }, "range": [0, 950] },
     { "tag": "Roll.FM1.F3BearingVibMmS", "asset": "FM1", "name": "FM1 F3 work-roll chock vibration", "unit": "mm/s", "type": "number", "sample": "1m",
-      "formula": "if(asset.category == 'running', 2.2, 0.3)", "noise": { "kind": "gaussian", "amount": 0.2 }, "range": [0, 15] },
+      "formula": "self.category == 'running' ? 2.2 : 0.3", "noise": { "kind": "gaussian", "amount": 0.2 }, "range": [0, 15] },
     { "tag": "Roll.FM1.ChockLubePressureBar", "asset": "FM1", "name": "FM1 chock oil-air lubrication pressure", "unit": "bar", "type": "number", "sample": "1m",
       "formula": "4.2", "noise": { "kind": "gaussian", "amount": 0.05 }, "range": [0, 6] },
     { "tag": "Roll.DC1.CoilingTempC", "asset": "DC1", "name": "DC1 coiling temperature", "unit": "degC", "type": "number", "sample": "10s",
-      "formula": "if(asset.category == 'running', 620, 0)", "noise": { "kind": "gaussian", "amount": 8 }, "range": [0, 720] },
+      "formula": "self.category == 'running' ? 620 : 0", "noise": { "kind": "gaussian", "amount": 8 }, "range": [0, 720] },
     { "tag": "Site.Utility.PlantLoadMW", "name": "Site electrical load", "unit": "MW", "type": "number", "sample": "1m",
-      "formula": "signal('Melt.EAF1.PowerMW') + if(asset('LF1').category == 'running', 16, 0) + 22", "noise": { "kind": "gaussian", "amount": 1 }, "range": [0, 200] }
+      "formula": "signal('Melt.EAF1.PowerMW') + (asset('LF1').category == 'running' ? 16 : 0) + 22", "noise": { "kind": "gaussian", "amount": 1 }, "range": [0, 200] }
   ],
   "quality": [
     {
@@ -602,9 +610,9 @@
     }
   ],
   "kpis": [
-    { "id": "heats_per_day", "name": "Heats per day", "unit": "heats", "formula": "count('heats', 24h)" },
-    { "id": "caster_utilization", "name": "Caster utilization", "unit": "%", "formula": "100 * time_in('CC1', 'running', 24h) / 24h" },
+    { "id": "heats_per_day", "name": "Heats per day", "unit": "heats", "formula": "rows('heats', 24h)" },
+    { "id": "caster_utilization", "name": "Caster utilization", "unit": "%", "formula": "100 * timeIn('CC1', 'running', 24h) / 24h" },
     { "id": "metallic_yield", "name": "Metallic yield (scrap to coil)", "unit": "%", "formula": "100 * produced('coil', 7d) / consumed('scrap', 7d)" },
-    { "id": "fm1_mttr", "name": "FM1 mean time to repair", "unit": "min", "formula": "mean_repair_minutes('FM1', 30d)" }
+    { "id": "fm1_mttr", "name": "FM1 mean time to repair", "unit": "min", "formula": "meanRepair('FM1', 30d)" }
   ]
 }

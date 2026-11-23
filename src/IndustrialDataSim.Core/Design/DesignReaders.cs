@@ -14,7 +14,7 @@ namespace IndustrialDataSim.Core.Design;
 /// </summary>
 internal sealed partial class DesignReaders
 {
-    /// <summary>Longest formula text accepted (Phase 2 compiles it).</summary>
+    /// <summary>Longest formula text accepted (the formula compiler enforces the same limit).</summary>
     public const int MaximumFormulaLength = 2000;
 
     /// <summary>Longest event pattern text.</summary>
@@ -77,7 +77,7 @@ internal sealed partial class DesignReaders
     /// <summary>
     /// Reads a formula. A JSON string is kept as text; a JSON number is accepted as a
     /// constant formula (written back in invariant culture). Only presence and length
-    /// are checked here; Phase 2 compiles the text and reports errors at <see cref="FormulaText.Path"/>.
+    /// are checked here; once the structure is valid the loader compiles the text and reports errors at <see cref="FormulaText.Path"/>.
     /// </summary>
     public FormulaText Formula(JsonElement item, string name, string path)
     {

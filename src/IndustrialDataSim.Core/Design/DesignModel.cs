@@ -8,8 +8,8 @@ namespace IndustrialDataSim.Core.Design;
 // builds them only after every check has passed.
 
 /// <summary>
-/// A formula kept as text. Phase 1 checks only presence and length; the formula
-/// language (Phase 2) compiles it. <see cref="Path"/> is the JSON path the text
+/// A formula as written in the design. The loader compiles it (see
+/// <see cref="PlantDesign.Formulas"/>); <see cref="Path"/> is the JSON path the text
 /// came from, so a compile error can point at the exact field.
 /// </summary>
 public sealed record FormulaText(string Text, string Path);
@@ -43,7 +43,15 @@ public sealed record PlantDesign(
     IReadOnlyList<DesignSignal> Signals,
     IReadOnlyList<DesignQuality> Quality,
     IReadOnlyList<DesignStory> Stories,
-    IReadOnlyList<DesignKpi> Kpis);
+    IReadOnlyList<DesignKpi> Kpis)
+{
+    /// <summary>
+    /// Every formula of the design, compiled by the loader (Phase 2). Not serialized:
+    /// it is derived from the formula texts above.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DesignFormulaSet? Formulas { get; init; }
+}
 
 /// <summary>The one site the plant represents. <paramref name="TimeZone"/> is an IANA id used for shift-local display.</summary>
 public sealed record DesignSite(string Name, string Industry, string Description, string TimeZone);
@@ -264,24 +272,14 @@ public sealed record DesignStory(string Id, string Title, string Pitch, string A
 /// <summary>A key number shown in the browser and the demo guide.</summary>
 public sealed record DesignKpi(string Id, string Name, string Unit, FormulaText Formula);
 
-/// <summary>Units every design may use without declaring them.</summary>
+/// <summary>
+/// Units every design may use without declaring them: the atoms of the formula
+/// language's unit catalog (<see cref="Formula.FormulaUnits.Atoms"/>), so materials,
+/// signals and formulas share one list.
+/// </summary>
 public static class DesignUnits
 {
     /// <summary>Built-in units by id (case-sensitive).</summary>
-    public static IReadOnlyDictionary<string, DesignUnit> BuiltIn { get; } = new DesignUnit[]
-    {
-        new("kg", "kilogram", UnitDimension.Mass),
-        new("t", "metric ton", UnitDimension.Mass),
-        new("g", "gram", UnitDimension.Mass),
-        new("lb", "pound", UnitDimension.Mass),
-        new("L", "liter", UnitDimension.Volume),
-        new("mL", "milliliter", UnitDimension.Volume),
-        new("m3", "cubic meter", UnitDimension.Volume),
-        new("gal", "US gallon", UnitDimension.Volume),
-        new("each", "each", UnitDimension.Count),
-        new("m", "meter", UnitDimension.Length),
-        new("m2", "square meter", UnitDimension.Area),
-        new("kWh", "kilowatt hour", UnitDimension.Energy),
-        new("MWh", "megawatt hour", UnitDimension.Energy),
-    }.ToDictionary(u => u.Id, StringComparer.Ordinal);
+    public static IReadOnlyDictionary<string, DesignUnit> BuiltIn { get; } =
+        Formula.FormulaUnits.Atoms.Values.ToDictionary(a => a.Symbol, a => new DesignUnit(a.Symbol, a.Name, a.Coarse), StringComparer.Ordinal);
 }

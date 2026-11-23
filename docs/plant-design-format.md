@@ -8,10 +8,10 @@ the interview; people can write them by hand. 2.0 plant models (`kind: "plant"`,
 [plant-simulation.md](plant-simulation.md)) are a different format and keep the 2.0
 engine.
 
-Status: Phase 1 of [the 3.0 plan](11232026_any-plant-design-engine/plan.md). The format
-and its loader (`IndustrialDataSim.Core.Design.DesignLoader`) exist. Formulas are kept as
-text and only checked for presence and length; Phase 2 compiles them. Nothing runs a
-design yet.
+Status: Phases 1-2 of [the 3.0 plan](11232026_any-plant-design-engine/plan.md). The
+format, its loader (`IndustrialDataSim.Core.Design.DesignLoader`) and the formula
+language (`IndustrialDataSim.Core.Formula`, see [Formulas](#formulas)) exist: every
+formula of a design is compiled when it loads. Nothing runs a design yet (Phases 3-5).
 
 Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json)
 (explained at the end).
@@ -46,10 +46,9 @@ Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-
   ("now") carry a sign: `-6d4h`, `+2h`.
 - **Formulas** are text, at most 2000 characters (`design.formula.required`,
   `design.formula.invalid` for empty or non-text, `design.formula.too_long`). A JSON
-  number is accepted as a constant formula (`"quantity": 1`). The formula language is
-  defined in Phase 2; the steel example uses its draft notation (`normal(55m, 4m)`,
-  `buffer.ladle_queue.free >= 150`, `signal('Cast.CC1.CastSpeedMpm')`, `if(a, b, c)`),
-  which Phase 2 may still adjust.
+  number is accepted as a constant formula (`"quantity": 1`). Once the rest of the
+  design is valid, every formula is compiled; see [Formulas](#formulas) for the
+  language and its `design.formula.*` errors.
 
 ## Top level
 
@@ -61,7 +60,7 @@ Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-
 | `seed` | Non-negative integer. Same design, seed and anchor give the same history. | `design.invalid_seed` |
 | `backfill` | History before the anchor, `1h`–`60d`. The plant starts at anchor minus backfill, rounded down to the minute. | `design.invalid_backfill` |
 | `site` | `{ name, industry, description, timeZone }`. `timeZone` is an IANA id (`America/Chicago`) for local display; the engine runs in UTC. | `design.site.required`, `design.site.invalid_time_zone` |
-| `units` | *optional*, 0–30 `{ id, name, dimension }`. `dimension`: `mass`, `volume`, `count`, `length`, `area`, `energy`, `power`, `time`, `temperature`, `pressure`, `flow`, `ratio`, `other`. Built-in units need no declaration: `kg`, `t`, `g`, `lb`, `L`, `mL`, `m3`, `gal`, `each`, `m`, `m2`, `kWh`, `MWh`. | `design.unit.invalid_dimension`, `design.unit.builtin_redeclared` |
+| `units` | *optional*, 0–30 `{ id, name, dimension }`. `dimension`: `mass`, `volume`, `count`, `length`, `area`, `energy`, `power`, `time`, `temperature`, `pressure`, `flow`, `ratio`, `other`. Built-in units need no declaration: the unit catalog under [Formulas](#types-and-units) (`kg`, `t`, `L`, `m3`, `each`, `kWh`, `degC`, `bar`, `MW`, ...). | `design.unit.invalid_dimension`, `design.unit.builtin_redeclared` |
 | `materials` | *optional*, 0–40 `{ id, name, unit }`. Anything that moves: scrap, liquid steel, chilled water, cell-culture harvest, finished goods. A plant may have none (a data center hall). | `design.material.unknown_unit` |
 | `areas` | 1–12 `{ id, name, process }`, `process`: `batch`, `continuous`, `discrete`, `service`. Every area needs at least one asset. | `design.area.invalid_process`, `design.area.no_assets` |
 | `assets` | 1–60, see Assets. | |
@@ -302,6 +301,299 @@ cares. `events`: 1–12 `{ id, at, kind, target, parameters?, reveals? }`.
 - `parameters` *optional*: up to 12 entries of numbers, booleans or text up to 200
   (`design.story.invalid_parameter`).
 
+## Formulas
+
+Formulas let a design describe behavior (a furnace's power by phase, a caster's speed
+from its ladle queue, a data hall's IT load curve, a bioreactor's cell growth) without
+code. They are expressions only: no statements, assignment, loops or user functions.
+The loader compiles every formula once the rest of the design is valid
+(`IndustrialDataSim.Core.Formula.FormulaCompiler`); the compiled forms are on
+`PlantDesign.Formulas`, and the engine evaluates them deterministically.
+
+### Where formulas appear
+
+| Field | Needs | Context (what it may reference besides the globals) |
+|---|---|---|
+| `assets[].transitions[].when` | true or false | the asset: `self`, `op`, `failure`, `workOrder` |
+| `assets[].transitions[].after` | a duration | the asset |
+| `operations[].consumes[]/produces[].quantity` | an amount in the material's unit; for continuous operations an amount per unit of the rate (`t/t` is dimensionless, such as `0.985`) | the asset; `op` is this operation |
+| `operations[].duration`, `.cycle`, `.phases[].duration` | a duration | the asset; `op` is this operation |
+| `operations[].rate` | the first consumed (else produced) material's unit per hour, for example `t/h` | the asset; `op` is this operation |
+| `demand[].quantity` | the material's unit (no unit without a material) | globals |
+| `demand[].due` | a duration after the row is written | globals |
+| `demand[].fields` | the column's type and unit | `event` (a `demand` event), `id()` |
+| `failures[].mttr` | a duration | the asset |
+| `failures[].symptoms[].change` | the symptom signal's unit (added to it) | the asset; `failure.warning` is this failure's |
+| `rules[].key` | the table key's type | `event`, `row`, `id()`; the event's asset when the pattern names one |
+| `rules[].set` | the column's type and unit | as `key` |
+| `rules[].when` | true or false | as `key` |
+| `signals[].formula` | the signal's type and unit | the signal's asset (none for a site signal) |
+| `quality[].parameters[].value` | the parameter's unit | `event` (the check's trigger); its asset when known |
+| `quality[].onFail.release` | a duration | as `value` |
+| `kpis[].formula` | the KPI's unit | KPI aggregates |
+
+**Globals**, available everywhere: `signal("tag")`, `asset("id").*`, `buffer("id").*`,
+`story("id").*`, `time.*`, `lookup()`, `latest()` and the functions below. Signal history
+(`mean()`, `integral()`) is available in rules, quality checks, demand and KPIs.
+A reference that is not available in a field is `design.formula.unknown_reference`,
+with the reason.
+
+The event's asset is known for `operation.*` (the operation's asset), `asset.state`,
+`failure.*` (the failure's asset) and `quality.result` of a check triggered by one of
+those. Lots, demand, stories and timers have no single asset.
+
+### Syntax
+
+- **Numbers**: `12`, `1.5`, `1.5e3`. A number without a decimal point or exponent is an
+  integer.
+- **Quantities**: a number and a unit in brackets, `1620 [degC]`, `7.6 [t/m3]`,
+  `0.62 [kA/MW]`, `2 [degC*min/m]`.
+- **Durations**: a number followed directly by `d`, `h`, `m`, `s` in that order, each at
+  most once: `55m`, `5m30s`, `1d12h`, `1.5h`. `m` is always minutes; meters are `2 [m]`.
+- **Text**: `'single'` or `"double"` quotes, with `\'`, `\"` and `\\` escapes. Single
+  quotes need no escaping inside JSON.
+- **True and false**: `true`, `false`.
+- **Operators**, lowest precedence first:
+
+  | Operators | Meaning |
+  |---|---|
+  | `c ? a : b` | conditional (right-associative); `if(c, a, b)` is the same |
+  | `or` | either is true |
+  | `and` | both are true |
+  | `not` | negation |
+  | `<` `<=` `>` `>=` `==` `!=` | comparison (not chained: use `between` or `and`) |
+  | `+` `-` | add, subtract; `+` also joins text with text |
+  | `*` `/` `%` | multiply, divide, remainder (the sign of the divisor) |
+  | `-x` | negative |
+  | `a.b`, `f(x)`, `a.f(x)` | member, call, method |
+
+- **Fallback**: `formula else fallback`. When the formula fails at run time (division
+  by zero, a lookup that finds no row), the fallback's value is used:
+  `signal("Melt.EAF1.PowerMW") / signal("Site.Utility.PlantLoadMW") else 0`.
+- **Evaluation**: every part of a formula is evaluated every time, including both
+  branches of a conditional and both sides of `and`/`or`, so stateful functions see
+  every instant. A run-time error in a branch that is not chosen is discarded, and a
+  definite answer (`false and x`, `true or x`) wins over an error on the other side.
+  An error that reaches the top uses the `else` fallback; without one the engine
+  records `design.formula.runtime` once per formula and holds the last good value.
+
+### Types and units
+
+Values are numbers, integers, true or false, text, durations (numbers whose unit is a
+time) and timestamps. Nothing is converted implicitly between kinds: `'H' + 1` is an
+error (use `format`), and comparisons need two values of the same kind.
+
+- **A plain number takes the unit of what it is combined with**: in `buffer("q").level
+  >= 150`, 150 is tonnes when the buffer holds tonnes, and a whole formula that is a
+  plain number (`"formula": "165"`) is in the field's unit.
+- **Except durations**: inside a formula a plain number never stands for a duration;
+  write `op.elapsed > 20m`, not `> 20` (a literal `0` is allowed). A whole duration
+  field that is a plain number is **minutes** (`"mttr": 90`).
+- `+`, `-`, `%`, comparisons, conditionals, `min`, `max`, `clamp` and similar need the same
+  dimension and convert to the left unit (`1 [km] + 500 [m]` is 1.5 km). `*` and `/`
+  combine units (`MW * h` is energy and converts to `MWh`).
+- Units of the same symbol cancel (`2 [degC*min/m] * 1.3 [m/min]` is `degC`). When units
+  cancel completely the result is **dimensionless**: it is accepted as-is by a `%`,
+  `ratio`, count or unknown-unit field and is an error elsewhere. So a percentage is
+  written `100 * timeIn("CC1", "running", 24h) / 24h`.
+- Temperatures (`degC`, `degF`, `K`) convert as absolute temperatures when they stand
+  alone; inside a compound unit a degree is a temperature difference.
+- A field's unit converts from the formula's unit: `normal(55m, 4m)` in a duration
+  field becomes minutes; `1 [MW] * 2 [h]` in an `MWh` column is 2.
+- Units a design declares under `units` (such as `Nm3`) are their own dimension and
+  convert only to themselves (the design gives no factor). A field unit the catalog
+  does not know (such as `heats`) is accepted and is also its own dimension; it may be
+  written in brackets too.
+- Text with known values is checked: comparing `self.state`, `op.phase`, `self.category`,
+  `failure.id` or `event.state` with a literal the asset or operation does not have is
+  `design.formula.unknown_reference` listing the values.
+
+Built-in units (also the built-in units of materials). Compound units combine them with
+`*`, `/` and `^` (`m3/h`, `kg/m3`, `cells/mL`, `m^2`, `1/h`); a trailing digit is an
+exponent when the symbol is not itself a unit (`cm3`).
+
+| Dimension | Units |
+|---|---|
+| mass | `kg`, `g`, `mg`, `t`, `lb` |
+| length, area | `m`, `mm`, `cm`, `um`, `km`, `in`, `ft`; `m2`, `ft2` |
+| volume | `m3`, `L`, `mL`, `uL`, `gal`, `ft3`, `bbl` |
+| duration | `s`, `ms`, `min`, `h`, `d` |
+| temperature | `K`, `degC`, `degF` |
+| electrical | `A`, `mA`, `kA`, `V`, `kV`, `Hz`, `rpm` |
+| power | `W`, `kW`, `MW`, `hp`, `VA`, `kVA`, `MVA` |
+| energy | `J`, `kJ`, `MJ`, `Wh`, `kWh`, `MWh`, `BTU` |
+| pressure, force | `Pa`, `kPa`, `MPa`, `bar`, `mbar`, `psi`, `inH2O`; `N`, `kN` |
+| volume flow | `gpm`, `cfm` (and compounds such as `m3/h`, `L/min`) |
+| count | `each`, `cells` |
+| dimensionless | `%`, `ppm`, `ratio`; `pH` is its own dimension |
+
+### References
+
+| Reference | Value |
+|---|---|
+| `self.state`, `self.category`, `self.id` | the asset's state id, its category (`running`, `idle`, `starved`, `blocked`, `setup`, `down`, `maintenance`, `standby`, `offline`), its id |
+| `self.<attribute>`, `self.attr("name")` | an attribute of the asset (a plain number or text) |
+| `asset("CC1").state`, `.category`, `.id`, `.attr("strands")` | another asset |
+| `signal("Melt.EAF1.TapTempC")` | the tag's value at the same instant, in its unit; signals may not read each other in a cycle (`design.formula.cycle`); `previous(signal("tag"), initial)` reads the last published sample and breaks a cycle |
+| `buffer("ladle_queue").level`, `.free`, `.capacity`, `.fraction` | level, free space and capacity in the material's unit; fraction full (0 to 1) |
+| `op.active`, `op.done` | an operation is running; the last batch or cycle has finished and no new one has started |
+| `op.elapsed`, `op.progress` | time since the batch, run or cycle started; 0 to 1 through it |
+| `op.phase`, `op.phaseElapsed`, `op.phaseProgress` | the current phase id (empty when none), time in it, 0 to 1 through it |
+| `op.operation`, `op.material`, `op.lot` | the operation id, the material it makes, the output lot id |
+| `op.consumed("m")`, `op.produced("m")` | amount of a material consumed or produced so far in this batch or cycle |
+| `failure.active`, `failure.id`, `failure.warning` | the asset has an unrepaired failure; its id; 0 to 1 over a failure's lead time (in a symptom, this failure's) |
+| `workOrder.open`, `.started`, `.completed` | the asset's corrective work order exists, its repair has started, it is completed |
+| `story("f3_bearing").active`, `.progress` | between the story's first and last event; 0 to 1 across them |
+| `time.now` | the instant (a timestamp) |
+| `time.hourOfDay`, `time.dayOfWeek` | UTC hour with fraction (13.5), ISO day Monday 1 to Sunday 7 (UTC, like shifts) |
+| `time.minutesInState`, `time.sinceStart` | time in the asset's current state; time since the plant's history started (durations) |
+| `row.<column>` | in a rule, the row being written, before the rule changes it. An update rule whose key reads `row` applies to every row for which `when` holds |
+| `event.<field>` | the triggering event (below) |
+| `lookup("table", key, "column", default?)` | a column of the row with this key; without a default, no row is a run-time error |
+| `latest("table", "column", default?)` | a column of the most recently inserted row; without a default, an empty table is a run-time error |
+
+Event fields (every event also has `event.time`):
+
+| Event | Fields |
+|---|---|
+| `operation.started`, `operation.finished` | `asset`, `operation`, `lot`, `inputLot`, `duration`, `consumed("material")`, `produced("material")`, `phaseTime("phase")` |
+| `asset.state` | `asset`, `state`, `category`, `previousState`, `previousDuration` |
+| `failure.detected`, `failure.repaired` | `failure`, `asset`, `downtime`, `workOrder`, `downtimeDuration` |
+| `lot.created` | `lot`, `parentLot`, `material`, `asset`, `operation`, `quantity` (material's unit), `sequence` (integer), `duration` |
+| `demand` | `demand`, `sequence`, `quantity`, `due` (when the demand has one) |
+| `quality.result` | `check`, `lot`, `asset`, `passed`, `result("parameter")` (parameter's unit) |
+| `story` | `story`, `event` |
+| `timer` | `time` only |
+
+### Functions
+
+All functions are deterministic. Arguments marked "text" must be written in quotes
+(names are checked when the design loads).
+
+| Function | Result | Example |
+|---|---|---|
+| `min(a, b, ...)`, `max(a, b, ...)` | smallest or largest of 2 to 16 values | `min(buffer("tap_ladles").level, 152)` |
+| `clamp(x, low, high)` | x limited to the range | `clamp(1.05 + 0.4 * buffer("ladle_queue").fraction, 1.0, 1.6)` |
+| `abs(x)`, `floor(x)`, `ceil(x)` | absolute value, round down, round up (integers) | `floor(event.sequence / 2)` |
+| `round(x)`, `round(x, digits)` | rounded half away from zero; digits -6 to 6 (negative rounds to tens, hundreds) | `round(uniform(200, 1200), -1)` |
+| `sqrt(x)`, `exp(x)`, `ln(x)`, `pow(x, n)` | math; `exp` and `ln` take plain numbers; a number with a unit takes a whole power -4 to 4 | `exp(0.025 * op.phaseElapsed / 1 [h])` |
+| `lerp(a, b, t)` | a + (b - a) * t | `lerp(1585, 1600, op.progress)` |
+| `smoothstep(e0, e1, x)` | 0 to 1 S-curve as x goes from e0 to e1 | `smoothstep(20, 80, signal("Hall.IT.LoadKW") / 10 [kW])` |
+| `ramp(from, to, duration)` | from, moving to `to` over the first `duration` of the asset's current state (since the start without an asset) | `ramp(25, 1548, 90m)` |
+| `step(duration)` | 0 until the asset has been in its state for `duration`, then 1 | `600 * step(10m)` |
+| `between(x, low, high)` | low <= x <= high | `between(time.hourOfDay, 8, 18)` |
+| `cycle(period, "sine" \| "triangle" \| "square")` | wave from -1 to 1 aligned to UTC (a `1d` cycle peaks at the same hour daily) | `850 [kW] + 120 [kW] * cycle(1d, "sine")` |
+| `drift(amount)` | amount per day since the plant started | `4.2 - drift(0.05)` |
+| `noise(amount)` | Gaussian noise with standard deviation `amount` | `signal("Hall.IT.LoadKW") / 4 + noise(3)` |
+| `uniform(low, high)` | uniform random | `uniform(163, 168)` |
+| `normal(mean, sd)` | normal random (stays within about 3.5 sd) | `normal(55m, 4m)` |
+| `lognormal(mean, sd)` | positive, right-skewed random with this mean and sd (repair times) | `lognormal(95m, 30m)` |
+| `choice(a, b, ...)` | one of 1 to 32 values, equally likely | `choice("ASTM A36", "SAE 1010", "HSLA Gr50")` |
+| `weighted(a, wa, b, wb, ...)` | one value, by weight | `weighted("minor", 8, "major", 2, "critical", 1)` |
+| `if(c, a, b)` | same as `c ? a : b` | `if(failure.active, 0, 98)` |
+| `oneOf(x, a, b, ...)` | x equals one of the candidates | `oneOf(op.phase, "bore_in", "meltdown")` |
+| `minutesInState("state")` | time the asset has been in this state now; 0 when in another | `minutesInState("down") > 30m` |
+| `previous(x, initial)` | x at this formula's previous evaluation (initial the first time) | `previous(signal("Melt.EAF1.TapTempC"), 1620)` |
+| `sumLast(x, window)` | sum of x over this formula's evaluations within a written window of at most 24h | `sumLast(signal("Hall.IT.LoadKW") * 1 [min], 1h)` |
+| `format("pattern", x, ...)` | text from a pattern with `{0}` to `{7}`, optionally `{0:000000}`, `{0:0.0}`, `{0:#,##0}`, `F0`-`F6`, `N0`-`N6` | `format("Firmware update on {0}", self.id)` |
+| `id("prefix")` | a new key (rules and demand only); each evaluation allocates one | `id("CHG")` |
+| `mean("tag", window)`, `integral("tag", window)` | time-weighted mean, or integral in unit times hours, over a window of at most 24h (rules, quality, demand, KPIs) | `integral("Melt.EAF1.PowerMW", event.duration)` |
+| `rows("table", window)` | rows inserted in the window (KPIs) | `rows("heats", 24h)` |
+| `timeIn("asset", "state or category", window)` | time in it during the window (KPIs) | `timeIn("CC1", "running", 24h)` |
+| `produced("material", window)`, `consumed("material", window)` | amount in the window (KPIs) | `produced("coil", 7d)` |
+| `meanRepair("asset", window)` | mean repair time of failures repaired in the window (KPIs) | `meanRepair("FM1", 30d)` |
+
+### Determinism and state
+
+- **Randomness** never depends on evaluation order. Each random call draws from its own
+  stream keyed by the design seed, the formula's identity (a signal's tag, otherwise
+  its JSON path), the call's position in the formula, the context's instance and the
+  time bucket the engine supplies (for a signal, its sample time). The same design,
+  seed and anchor give the same values on every run.
+- **State**: `previous` and `sumLast` keep their memory in the engine's formula state
+  store, keyed the same way, which the engine saves in snapshots so a resumed plant
+  continues exactly. Evaluating a formula twice at the same instant gives the same result.
+  `minutesInState`, `ramp` and `step` read the asset's time in state from the engine.
+- `id()` allocates a new key each time it is evaluated (the engine keeps the counters).
+
+### Limits
+
+At most 2000 characters, 512 parts (syntax nodes), 24 levels of nesting and 64 function
+calls (references such as `signal()` count) per formula (`design.formula.budget`); a
+`sumLast` window of at most 24h and 4096 samples; `mean` and `integral` windows of at
+most 24h; text results of at most 1000 characters; and at most 200,000 evaluation steps
+per evaluation (then a run-time error).
+
+### Formula errors
+
+Each error is reported at the field's JSON path; the message starts with the column
+inside the formula (`Column 23: ...`) and the error also carries it as `column`. At
+most 8 errors are reported per formula.
+
+| Code | Meaning |
+|---|---|
+| `design.formula.syntax` | the text is not a formula (unclosed parenthesis, `=` for `==`, `2mm` for `2 [mm]`) |
+| `design.formula.unknown_reference` | a name, tag, id, column, event field or text value the design does not have, or a reference not available in this field; suggests the closest declared name |
+| `design.formula.type` | wrong kind (text where a number is needed, an integer column given a fraction) or wrong arguments |
+| `design.formula.unit` | incompatible units (`degC + bar`), an unknown bracket unit, a plain number used as a duration |
+| `design.formula.cycle` | signals read each other at the same instant; the message lists the whole cycle |
+| `design.formula.budget` | a size limit above was exceeded |
+| `design.formula.runtime` | (engine, at run time) the formula failed without an `else` fallback |
+
+### Differences from the Phase 2 plan
+
+- `sum_last` is written `sumLast`, so every multi-word name uses one style.
+- `minutesInState("state")` and `time.minutesInState` are durations: compare them with
+  `30m`, not `30` (a plain number never stands for a duration inside a formula).
+- Added because the proving designs need them: `normal`, `lognormal`, `oneOf`, `if`,
+  `lookup`, `latest`, `mean`, `integral`, the KPI aggregates, `op.done`/`op.active`,
+  `failure.active`/`failure.id`, `workOrder.*`, and `else` as the run-time fallback.
+- The Phase 1 draft notation in the steel example was rewritten: `buffer.x.free` is
+  `buffer('x').free`, `phase` is `op.phase`, `asset.category` is `self.category`,
+  `lot.*` is `event.*`, `order.current.*` reads the plant's own tables with `latest()`,
+  and `pick` is `choice`.
+
+### Examples
+
+The examples below are compiled by the test suite (`FormulaTests.DocumentationExamplesCompile`)
+against a small catalog with these names; "needs" and "context" follow the tables above.
+
+<!-- formula-examples:start -->
+| Industry | Field (needs; context) | Formula |
+|---|---|---|
+| steel | EAF1 power (number MW; asset EAF1) | `oneOf(op.phase, 'bore_in', 'meltdown') ? 98 : op.phase == 'refine' ? 82 : 0` |
+| steel | EAF1 tap temperature (number degC; asset EAF1) | `op.phase == 'tap' and previous(op.phase, '') != 'tap' ? normal(1625, 12) : previous(signal('Melt.EAF1.TapTempC'), 1620)` |
+| steel | EAF1 electrode current (number kA; asset EAF1) | `signal('Melt.EAF1.PowerMW') * 0.62 [kA/MW]` |
+| steel | CC1 cast speed (number m/min; asset CC1) | `self.category == 'running' ? clamp(1.05 + 0.4 * buffer('ladle_queue').fraction, 1.0, 1.6) : 0` |
+| steel | CC1 mold water rise (number degC; asset CC1) | `self.category == 'running' ? 6 + 2 [degC*min/m] * signal('Cast.CC1.CastSpeedMpm') : 1` |
+| steel | CC1 cast rate (number t/h; asset CC1) | `self.strands * signal('Cast.CC1.CastSpeedMpm') * 150 [mm] * latest('rolling_schedule', 'width_mm', 1250) * 7.6 [t/m3]` |
+| steel | CC1 transition (condition; asset CC1) | `buffer('ladle_queue').level < 1` |
+| steel | CC1 turnaround (duration; asset CC1) | `normal(75m, 10m)` |
+| steel | EAF1 repair time (duration; asset EAF1) | `lognormal(95m, 30m)` |
+| steel | heat energy (number MWh; rule heats on operation.finished:eaf_heat) | `integral('Melt.EAF1.PowerMW', event.duration)` |
+| steel | power-on time (number min; rule heats on operation.finished:eaf_heat) | `event.phaseTime('bore_in') + event.phaseTime('meltdown') + event.phaseTime('refine')` |
+| steel | heat key (text; rule heats on operation.finished:eaf_heat) | `event.lot` |
+| steel | late orders (condition; rule customer_orders on timer:1h) | `row.status != 'complete' and time.now > row.due_utc` |
+| steel | caster utilization (number %; kpi) | `100 * timeIn('CC1', 'running', 24h) / 24h` |
+| data center | IT load profile (number kW; site) | `850 [kW] + 120 [kW] * cycle(1d, 'sine') + drift(2)` |
+| data center | CRAH supply temperature (number degC; asset CRAH1) | `self.category == 'running' ? 18.5 + 0.002 [degC/kW] * signal('Hall.IT.LoadKW') : 24` |
+| data center | PDU load (number kW; asset PDU1) | `signal('Hall.IT.LoadKW') / 4 + noise(3)` |
+| data center | CRAH standby start (condition; asset CRAH1) | `signal('Hall.CRAH1.SupplyTempC') > 24 [degC] or failure.active` |
+| data center | change window (condition; asset PDU1) | `between(time.hourOfDay, 8, 18) and time.dayOfWeek <= 5` |
+| data center | change ticket key (text; rule change_tickets on timer:1d) | `id('CHG')` |
+| data center | change summary (text; rule change_tickets on timer:1d) | `format('Firmware update on PDU {0}', choice(1, 2, 3, 4))` |
+| data center | change start (timestamp; rule change_tickets on timer:1d) | `time.now + uniform(2h, 48h)` |
+| data center | cooling availability (number %; kpi) | `100 * timeIn('CRAH1', 'running', 7d) / 7d` |
+| biologics | viable cell density (number cells/mL; asset BR1) | `op.phase == 'growth' ? 0.3e6 * exp(0.025 * op.phaseElapsed / 1 [h]) : 0` |
+| biologics | dissolved oxygen (number %; asset BR1) | `clamp(40 + 5 * cycle(6h, 'triangle') - 10 * op.phaseProgress, 20, 60)` |
+| biologics | culture pH (number pH; asset BR1) | `7.0 - 0.2 * op.progress + noise(0.02)` |
+| biologics | batch titer (number g/L; rule batch_records on operation.finished:br_culture) | `normal(3.2, 0.3)` |
+| biologics | harvest volume (number L; rule batch_records on operation.finished:br_culture) | `event.produced('harvest')` |
+| biologics | pH result (number pH; event operation.finished:br_culture) | `normal(7.0, 0.05)` |
+| biologics | deviation text (text; rule deviations on quality.result:br_ph) | `event.passed ? 'none' : 'Batch ' + event.lot + ' pH out of limits'` |
+| biologics | hold release (duration; event quality.result:br_ph) | `weighted(4h, 3, 24h, 1)` |
+<!-- formula-examples:end -->
+
 ## Error code list
 
 General: `design.invalid_json`, `design.object_required`, `design.unknown_property`,
@@ -332,7 +624,8 @@ unknown_column); `design.event.*` (invalid_pattern, unknown_target); `design.sig
 (invalid_tag, duplicate_tag, unknown_asset, invalid_unit, invalid_type, invalid_sample,
 invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table);
 `design.story.*` (invalid_time, event_outside_window, invalid_kind, unknown_target,
-invalid_parameter); `design.formula.*` (required, invalid, too_long).
+invalid_parameter); `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
+unknown_reference, type, unit, cycle, budget; runtime at run time).
 
 ## The steel example
 

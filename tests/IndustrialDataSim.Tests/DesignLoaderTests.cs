@@ -295,7 +295,7 @@ public class DesignLoaderTests
         var design = Steel();
         design["signals"]!.AsArray().Add(new JsonObject
         {
-            ["tag"] = "Melt.EAF1.DoorOpen", ["asset"] = "EAF1", ["name"] = "Slag door open", ["type"] = "boolean", ["sample"] = "10s", ["formula"] = "phase == 'refine'"
+            ["tag"] = "Melt.EAF1.DoorOpen", ["asset"] = "EAF1", ["name"] = "Slag door open", ["type"] = "boolean", ["sample"] = "10s", ["formula"] = "op.phase == 'refine'"
         });
         var result = Load(design);
         Assert.True(result.IsValid, JsonSerializer.Serialize(result.Errors));
