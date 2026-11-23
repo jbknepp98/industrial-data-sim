@@ -78,6 +78,7 @@ Owner confirms the live run first. Test container on 127.0.0.1:8481 with a dev i
 - [ ] Rebuild requires the double confirmation
 - [ ] Phone width and dark mode readable
 - [ ] Remove `PlanTestDC` with its Dataset; Gallo and BluebirdBev untouched
+- [ ] (from Phase 6) The PlanTest plant resumes after a SIGINT stop and restart of the test container without gaps or duplicates; removing it drops only its recorded tables and its Dataset
 
 **Verification Agent Team** runs the items above (Bash + browser) and reports per item.
 </end-to-end-verification>

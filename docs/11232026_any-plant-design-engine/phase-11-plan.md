@@ -47,6 +47,7 @@ Owner confirms each live step.
 - [ ] On the CI image in a test container: three live AI-designed plants (`PlanTestSteel`, `PlanTestDC`, `PlanTestBio`) from realistic briefs with one uploaded document each; each approved, backfilled, Live
 - [ ] Owner scores each against the rubric; results recorded in the acceptance table
 - [ ] Gallo and BluebirdBev unchanged for the whole run
+- [ ] Snapshot growth bounded (Phase 6 risk: steel grew ~44 KB/day): a 90-day steel snapshot stays under 8 MB, or the release notes state the limit
 - [ ] Clean up the PlanTest plants and Datasets
 - [ ] With the owner's approval: push, tag `v3.0.0-rc.1`, switch 8480 (and the Mini) to the rc.1 image
 
