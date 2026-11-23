@@ -1,0 +1,610 @@
+{
+  "kind": "plant-design",
+  "schemaVersion": 1,
+  "simulation": "SteelWorks",
+  "seed": 42,
+  "backfill": "30d",
+  "site": {
+    "name": "Corpus Christi Works",
+    "industry": "steel",
+    "description": "Scrap-based mini-mill: one 150 t electric arc furnace with a ladle furnace, a two-strand 150 mm slab caster and a hot strip mill (walking-beam reheat furnace, roughing mill, six-stand finishing mill, downcoiler). Unplanned downtime cascades: an EAF outage empties the ladle queue, the caster starves, then the slab yard runs down and the hot mill waits.",
+    "timeZone": "America/Chicago"
+  },
+  "units": [
+    { "id": "Nm3", "name": "normal cubic meter", "dimension": "volume" }
+  ],
+  "materials": [
+    { "id": "scrap", "name": "Ferrous scrap (HMS 1/2, shredded, busheling)", "unit": "t" },
+    { "id": "oxygen", "name": "Injected oxygen", "unit": "Nm3" },
+    { "id": "liquid_steel", "name": "Liquid steel", "unit": "t" },
+    { "id": "slab", "name": "Cast slab (150 mm)", "unit": "t" },
+    { "id": "heated_slab", "name": "Reheated slab", "unit": "t" },
+    { "id": "transfer_bar", "name": "Transfer bar", "unit": "t" },
+    { "id": "strip", "name": "Hot-rolled strip", "unit": "t" },
+    { "id": "coil", "name": "Hot-rolled coil", "unit": "t" }
+  ],
+  "areas": [
+    { "id": "melt", "name": "Melt Shop", "process": "batch" },
+    { "id": "cast", "name": "Slab Caster", "process": "continuous" },
+    { "id": "roll", "name": "Hot Strip Mill", "process": "continuous" }
+  ],
+  "assets": [
+    {
+      "id": "EAF1", "area": "melt", "name": "Electric Arc Furnace 1", "type": "electric_arc_furnace",
+      "attributes": { "tapWeightT": 150, "transformerMVA": 120, "tapToTapMin": 55 },
+      "states": [
+        { "id": "idle", "category": "idle" },
+        { "id": "melting", "category": "running" },
+        { "id": "blocked", "category": "blocked" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "melting",
+      "transitions": [
+        { "from": "idle", "to": "melting", "when": "buffer.tap_ladles.free >= 150" },
+        { "from": "melting", "to": "blocked", "when": "buffer.tap_ladles.free < 150 and operation.eaf_heat.done" },
+        { "from": "blocked", "to": "melting", "when": "buffer.tap_ladles.free >= 150" },
+        { "from": "melting", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "idle", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "idle", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "LF1", "area": "melt", "name": "Ladle Furnace 1", "type": "ladle_furnace",
+      "attributes": { "transformerMVA": 25 },
+      "states": [
+        { "id": "waiting", "category": "starved" },
+        { "id": "treating", "category": "running" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "treating",
+      "transitions": [
+        { "from": "waiting", "to": "treating", "when": "buffer.tap_ladles.level >= 150 and buffer.ladle_queue.free >= 150" },
+        { "from": "treating", "to": "waiting", "when": "operation.lf_treat.done and (buffer.tap_ladles.level < 150 or buffer.ladle_queue.free < 150)" },
+        { "from": "treating", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "waiting", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "CC1", "area": "cast", "name": "Slab Caster 1 (two strands)", "type": "slab_caster",
+      "attributes": { "strands": 2, "thicknessMm": 150, "minWidthMm": 1000, "maxWidthMm": 1550 },
+      "states": [
+        { "id": "casting", "category": "running" },
+        { "id": "waiting_ladle", "category": "starved" },
+        { "id": "turnaround", "category": "setup" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "casting",
+      "transitions": [
+        { "from": "casting", "to": "waiting_ladle", "when": "buffer.ladle_queue.level < 1" },
+        { "from": "waiting_ladle", "to": "turnaround", "after": "20m", "priority": 1 },
+        { "from": "waiting_ladle", "to": "casting", "when": "buffer.ladle_queue.level >= 150", "priority": 2 },
+        { "from": "turnaround", "to": "casting", "when": "buffer.ladle_queue.level >= 150", "after": "normal(75m, 10m)" },
+        { "from": "casting", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "turnaround", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "TUN1", "area": "cast", "name": "Tundish (CC1)", "type": "tundish", "parent": "CC1",
+      "attributes": { "capacityT": 35 },
+      "states": [
+        { "id": "in_use", "category": "running" },
+        { "id": "preheat", "category": "setup" },
+        { "id": "down", "category": "down" }
+      ],
+      "initialState": "in_use",
+      "transitions": [
+        { "from": "in_use", "to": "preheat", "after": "normal(14h, 1h)" },
+        { "from": "preheat", "to": "in_use", "after": "90m" },
+        { "from": "in_use", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "preheat", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "RHF1", "area": "roll", "name": "Walking-Beam Reheat Furnace 1", "type": "reheat_furnace",
+      "attributes": { "capacityTph": 220, "zones": 6 },
+      "states": [
+        { "id": "heating", "category": "running" },
+        { "id": "soaking", "category": "idle" },
+        { "id": "starved", "category": "starved" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "heating",
+      "transitions": [
+        { "from": "heating", "to": "starved", "when": "buffer.slab_yard.level < 25" },
+        { "from": "starved", "to": "heating", "when": "buffer.slab_yard.level >= 100" },
+        { "from": "heating", "to": "soaking", "when": "buffer.furnace_discharge.free < 25" },
+        { "from": "soaking", "to": "heating", "when": "buffer.furnace_discharge.free >= 25" },
+        { "from": "heating", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "heating", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "RM1", "area": "roll", "name": "Roughing Mill 1", "type": "roughing_mill",
+      "states": [
+        { "id": "rolling", "category": "running" },
+        { "id": "starved", "category": "starved" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "rolling",
+      "transitions": [
+        { "from": "rolling", "to": "starved", "when": "buffer.furnace_discharge.level < 1" },
+        { "from": "starved", "to": "rolling", "when": "buffer.furnace_discharge.level >= 25" },
+        { "from": "rolling", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "rolling", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "FM1", "area": "roll", "name": "Finishing Mill (F1-F6)", "type": "finishing_mill",
+      "attributes": { "stands": 6, "maxWidthMm": 1550, "minGaugeMm": 1.2 },
+      "states": [
+        { "id": "rolling", "category": "running" },
+        { "id": "starved", "category": "starved" },
+        { "id": "roll_change", "category": "setup" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "rolling",
+      "transitions": [
+        { "from": "rolling", "to": "starved", "when": "buffer.transfer_table.level < 1" },
+        { "from": "starved", "to": "rolling", "when": "buffer.transfer_table.level >= 25" },
+        { "from": "rolling", "to": "roll_change", "after": "normal(4h, 20m)" },
+        { "from": "roll_change", "to": "rolling", "after": "normal(25m, 4m)" },
+        { "from": "rolling", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "roll_change", "when": "work_order.completed" }
+      ]
+    },
+    {
+      "id": "DC1", "area": "roll", "name": "Downcoiler 1", "type": "downcoiler",
+      "states": [
+        { "id": "coiling", "category": "running" },
+        { "id": "idle", "category": "idle" },
+        { "id": "down", "category": "down" },
+        { "id": "repair", "category": "maintenance" }
+      ],
+      "initialState": "coiling",
+      "transitions": [
+        { "from": "coiling", "to": "idle", "when": "buffer.runout_table.level < 1" },
+        { "from": "idle", "to": "coiling", "when": "buffer.runout_table.level >= 20" },
+        { "from": "coiling", "to": "down", "when": "failure.active", "priority": 10 },
+        { "from": "down", "to": "repair", "when": "work_order.started" },
+        { "from": "repair", "to": "idle", "when": "work_order.completed" }
+      ]
+    }
+  ],
+  "buffers": [
+    { "id": "scrap_bay", "material": "scrap", "capacity": 40000, "initial": 22000, "from": [], "to": ["EAF1"] },
+    { "id": "tap_ladles", "material": "liquid_steel", "capacity": 300, "initial": 0, "from": ["EAF1"], "to": ["LF1"] },
+    { "id": "ladle_queue", "material": "liquid_steel", "capacity": 450, "initial": 150, "from": ["LF1"], "to": ["CC1"] },
+    { "id": "slab_yard", "material": "slab", "capacity": 12000, "initial": 3500, "from": ["CC1"], "to": ["RHF1"] },
+    { "id": "furnace_discharge", "material": "heated_slab", "capacity": 75, "initial": 25, "from": ["RHF1"], "to": ["RM1"] },
+    { "id": "transfer_table", "material": "transfer_bar", "capacity": 50, "initial": 25, "from": ["RM1"], "to": ["FM1"] },
+    { "id": "runout_table", "material": "strip", "capacity": 50, "initial": 0, "from": ["FM1"], "to": ["DC1"] },
+    { "id": "coil_yard", "material": "coil", "capacity": 25000, "initial": 6000, "from": ["DC1"], "to": [] }
+  ],
+  "operations": [
+    {
+      "id": "eaf_heat", "asset": "EAF1", "mode": "batch", "runsIn": ["melting"],
+      "consumes": [
+        { "material": "scrap", "buffer": "scrap_bay", "quantity": "uniform(163, 168)" },
+        { "material": "oxygen", "quantity": "normal(5400, 300)" }
+      ],
+      "produces": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "normal(150, 2)" } ],
+      "duration": "normal(55m, 4m)",
+      "phases": [
+        { "id": "charge", "name": "Charge baskets", "duration": "normal(6m, 1m)" },
+        { "id": "bore_in", "name": "Bore-in", "duration": "normal(5m, 1m)" },
+        { "id": "meltdown", "name": "Meltdown", "duration": "normal(26m, 3m)" },
+        { "id": "refine", "name": "Flat bath refining", "duration": "normal(10m, 2m)" },
+        { "id": "tap", "name": "Tap", "duration": "normal(4m, 30s)" }
+      ],
+      "lotPrefix": "H"
+    },
+    {
+      "id": "lf_treat", "asset": "LF1", "mode": "batch", "runsIn": ["treating"],
+      "consumes": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "lot.input.quantity" } ],
+      "produces": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": "lot.input.quantity * 0.995" } ],
+      "duration": "normal(40m, 5m)",
+      "phases": [
+        { "id": "arrive", "name": "Arrival temperature and sample", "duration": "3m" },
+        { "id": "heat", "name": "Arc heating", "duration": "normal(18m, 3m)" },
+        { "id": "trim", "name": "Alloy trim and stir", "duration": "normal(14m, 2m)" },
+        { "id": "final", "name": "Final temperature and sample", "duration": "4m" }
+      ]
+    },
+    {
+      "id": "cc_cast", "asset": "CC1", "mode": "continuous", "runsIn": ["casting"],
+      "consumes": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": 1 } ],
+      "produces": [ { "material": "slab", "buffer": "slab_yard", "quantity": 0.985 } ],
+      "rate": "2 * signal('Cast.CC1.CastSpeedMpm') * 60 * 0.150 * order.current.width_mm / 1000 * 7.6",
+      "lotPrefix": "S"
+    },
+    {
+      "id": "rhf_heat", "asset": "RHF1", "mode": "continuous", "runsIn": ["heating"],
+      "consumes": [ { "material": "slab", "buffer": "slab_yard", "quantity": 1 } ],
+      "produces": [ { "material": "heated_slab", "buffer": "furnace_discharge", "quantity": 0.99 } ],
+      "rate": "normal(205, 10)"
+    },
+    {
+      "id": "rm_rough", "asset": "RM1", "mode": "continuous", "runsIn": ["rolling"],
+      "consumes": [ { "material": "heated_slab", "buffer": "furnace_discharge", "quantity": 1 } ],
+      "produces": [ { "material": "transfer_bar", "buffer": "transfer_table", "quantity": 0.997 } ],
+      "rate": "normal(240, 8)"
+    },
+    {
+      "id": "fm_finish", "asset": "FM1", "mode": "continuous", "runsIn": ["rolling"],
+      "consumes": [ { "material": "transfer_bar", "buffer": "transfer_table", "quantity": 1 } ],
+      "produces": [ { "material": "strip", "buffer": "runout_table", "quantity": 0.99 } ],
+      "rate": "normal(240, 8)"
+    },
+    {
+      "id": "dc_coil", "asset": "DC1", "mode": "discrete", "runsIn": ["coiling"],
+      "consumes": [ { "material": "strip", "buffer": "runout_table", "quantity": "uniform(18, 28)" } ],
+      "produces": [ { "material": "coil", "buffer": "coil_yard", "quantity": "consumed('strip')" } ],
+      "cycle": "normal(5m30s, 30s)",
+      "lotPrefix": "C"
+    }
+  ],
+  "demand": [
+    {
+      "id": "customer_orders", "kind": "orders", "table": "customer_orders", "every": "3h",
+      "quantity": "round(uniform(200, 1200), -1)", "material": "coil", "due": "uniform(7d, 28d)",
+      "fields": {
+        "customer": "pick('Gulf Coast Fabricators', 'Lone Star Pipe & Tube', 'Coastal Auto Stampings', 'Brazos Service Center', 'Permian Tank Works')",
+        "grade": "pick('ASTM A36', 'SAE 1010', 'HSLA Gr50', 'API 5L X52')",
+        "width_mm": "pick(1000, 1220, 1250, 1500, 1525)",
+        "gauge_mm": "pick(2.0, 2.5, 3.2, 4.8, 6.4, 9.5)",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "rolling_rounds", "kind": "calendar", "table": "rolling_schedule", "every": "4h",
+      "quantity": "round(uniform(700, 950), -1)",
+      "fields": {
+        "grade": "order.next.grade",
+        "width_mm": "order.next.width_mm",
+        "gauge_mm": "order.next.gauge_mm",
+        "status": "'planned'"
+      }
+    }
+  ],
+  "people": {
+    "shifts": [
+      { "id": "a_crew", "name": "A crew (days)", "startHour": 12, "hours": 12 },
+      { "id": "b_crew", "name": "B crew (nights)", "startHour": 0, "hours": 12 }
+    ],
+    "roles": [
+      { "id": "melter", "name": "Melter" },
+      { "id": "caster_operator", "name": "Caster operator" },
+      { "id": "mill_operator", "name": "Hot mill operator" },
+      { "id": "maintenance_tech", "name": "Maintenance technician" },
+      { "id": "metallurgist", "name": "Process metallurgist" }
+    ],
+    "skills": [
+      { "id": "hydraulics", "name": "Hydraulics" },
+      { "id": "mechanical", "name": "Mechanical (bearings, drives)" },
+      { "id": "electrical", "name": "Electrical and drives" },
+      { "id": "refractory", "name": "Refractory and nozzles" },
+      { "id": "instrumentation", "name": "Instrumentation and combustion" }
+    ],
+    "people": [
+      { "id": "rgarza", "name": "Ruben Garza", "role": "melter", "shift": "a_crew", "skills": [] },
+      { "id": "tnguyen", "name": "Tuan Nguyen", "role": "melter", "shift": "b_crew", "skills": [] },
+      { "id": "mlopez", "name": "Marisol Lopez", "role": "caster_operator", "shift": "a_crew", "skills": ["refractory"] },
+      { "id": "dpatel", "name": "Dev Patel", "role": "caster_operator", "shift": "b_crew", "skills": ["refractory"] },
+      { "id": "kowens", "name": "Kendra Owens", "role": "mill_operator", "shift": "a_crew", "skills": [] },
+      { "id": "jhale", "name": "Jordan Hale", "role": "mill_operator", "shift": "b_crew", "skills": [] },
+      { "id": "bwhite", "name": "Bill White", "role": "maintenance_tech", "shift": "a_crew", "skills": ["mechanical", "hydraulics"] },
+      { "id": "acruz", "name": "Ana Cruz", "role": "maintenance_tech", "shift": "a_crew", "skills": ["electrical", "instrumentation"] },
+      { "id": "sreyes", "name": "Sam Reyes", "role": "maintenance_tech", "shift": "b_crew", "skills": ["mechanical", "refractory"] },
+      { "id": "lkim", "name": "Leah Kim", "role": "maintenance_tech", "shift": "b_crew", "skills": ["hydraulics", "electrical"] },
+      { "id": "pmorgan", "name": "Priya Morgan", "role": "metallurgist", "shift": "a_crew", "skills": [] }
+    ]
+  },
+  "failures": [
+    {
+      "id": "eaf_arm_hydraulics", "asset": "EAF1", "name": "Electrode arm hydraulic leak", "mtbf": 320, "mttr": "lognormal(95m, 30m)",
+      "skill": "hydraulics", "detection": 2, "category": "unplanned",
+      "symptoms": [ { "signal": "Melt.EAF1.ArmHydPressureBar", "change": "-18 * warning", "leadHours": 6 } ]
+    },
+    {
+      "id": "eaf_electrode_break", "asset": "EAF1", "name": "Electrode column break", "mtbf": 180, "mttr": "normal(35m, 8m)",
+      "skill": "mechanical", "detection": 1, "category": "unplanned"
+    },
+    {
+      "id": "lf_roof_water", "asset": "LF1", "name": "Water-cooled roof panel leak", "mtbf": 900, "mttr": "normal(150m, 30m)",
+      "skill": "mechanical", "detection": 5, "category": "unplanned"
+    },
+    {
+      "id": "cc_segment_bearing", "asset": "CC1", "name": "Segment 6 roll bearing seizure", "mtbf": 650, "mttr": "normal(4h, 40m)",
+      "skill": "mechanical", "detection": 10, "category": "unplanned",
+      "symptoms": [ { "signal": "Cast.CC1.Seg6BearingTempC", "change": "25 * warning", "leadHours": 36 } ]
+    },
+    {
+      "id": "tundish_nozzle_clog", "asset": "TUN1", "name": "Submerged entry nozzle clogging", "mtbf": 140, "mttr": "normal(45m, 10m)",
+      "skill": "refractory", "detection": 3, "category": "unplanned"
+    },
+    {
+      "id": "rhf_burner_trip", "asset": "RHF1", "name": "Zone 4 burner flame-out trip", "mtbf": 260, "mttr": "normal(30m, 8m)",
+      "skill": "instrumentation", "detection": 1, "category": "unplanned"
+    },
+    {
+      "id": "fm1_work_roll_bearing", "asset": "FM1", "name": "F3 work-roll chock bearing failure", "mtbf": 450, "mttr": "normal(3h, 30m)",
+      "skill": "mechanical", "detection": 5, "category": "unplanned",
+      "symptoms": [ { "signal": "Roll.FM1.F3BearingVibMmS", "change": "6 * warning ^ 2", "leadHours": 48 } ]
+    },
+    {
+      "id": "dc1_mandrel_drive", "asset": "DC1", "name": "Mandrel drive fault", "mtbf": 700, "mttr": "normal(70m, 15m)",
+      "skill": "electrical", "detection": 1, "category": "unplanned"
+    }
+  ],
+  "tables": {
+    "core": { "rename": { "work_orders": "Maintenance Work Orders" } },
+    "domain": [
+      {
+        "name": "heats", "description": "One row per EAF heat (tap-to-tap)", "key": "heat_id",
+        "columns": [
+          { "name": "heat_id", "type": "text", "description": "Heat number (lot id)" },
+          { "name": "furnace_id", "type": "text", "description": "Furnace asset id" },
+          { "name": "grade", "type": "text", "description": "Steel grade aimed" },
+          { "name": "scrap_charged_t", "type": "number", "unit": "t", "description": "Scrap charged" },
+          { "name": "tap_weight_t", "type": "number", "unit": "t", "description": "Liquid steel tapped" },
+          { "name": "tap_temp_c", "type": "number", "unit": "degC", "description": "Tap temperature" },
+          { "name": "power_on_minutes", "type": "number", "unit": "min", "description": "Arc power-on time" },
+          { "name": "tap_to_tap_minutes", "type": "number", "unit": "min", "description": "Tap-to-tap time" },
+          { "name": "energy_mwh", "type": "number", "unit": "MWh", "description": "Electrical energy" },
+          { "name": "oxygen_nm3", "type": "number", "unit": "Nm3", "description": "Oxygen injected" },
+          { "name": "tapped_utc", "type": "timestamp", "description": "Tap time" }
+        ]
+      },
+      {
+        "name": "heat_chemistry", "description": "Spectrometer samples per heat", "key": "sample_id",
+        "columns": [
+          { "name": "sample_id", "type": "text", "description": "Heat id plus sample point" },
+          { "name": "heat_id", "type": "text", "description": "Heat number" },
+          { "name": "sample_point", "type": "text", "description": "eaf_tap, lf_arrival or lf_final" },
+          { "name": "carbon_pct", "type": "number", "unit": "%", "description": "Carbon" },
+          { "name": "manganese_pct", "type": "number", "unit": "%", "description": "Manganese" },
+          { "name": "silicon_pct", "type": "number", "unit": "%", "description": "Silicon" },
+          { "name": "phosphorus_pct", "type": "number", "unit": "%", "description": "Phosphorus" },
+          { "name": "sulfur_pct", "type": "number", "unit": "%", "description": "Sulfur" },
+          { "name": "in_spec", "type": "boolean", "description": "All elements inside the grade's limits" },
+          { "name": "sampled_utc", "type": "timestamp", "description": "Sample time" }
+        ]
+      },
+      {
+        "name": "slabs", "description": "One row per cut slab", "key": "slab_id",
+        "columns": [
+          { "name": "slab_id", "type": "text", "description": "Slab id (lot id)" },
+          { "name": "heat_id", "type": "text", "description": "Heat the slab was cast from" },
+          { "name": "strand", "type": "integer", "description": "Caster strand, 1 or 2" },
+          { "name": "grade", "type": "text", "description": "Steel grade" },
+          { "name": "width_mm", "type": "number", "unit": "mm", "description": "Slab width" },
+          { "name": "thickness_mm", "type": "number", "unit": "mm", "description": "Slab thickness" },
+          { "name": "length_m", "type": "number", "unit": "m", "description": "Cut length" },
+          { "name": "weight_t", "type": "number", "unit": "t", "description": "Slab weight" },
+          { "name": "cast_utc", "type": "timestamp", "description": "Torch-cut time" },
+          { "name": "status", "type": "text", "description": "in_yard, charged or on_hold" }
+        ]
+      },
+      {
+        "name": "coils", "description": "One row per hot-rolled coil", "key": "coil_id",
+        "columns": [
+          { "name": "coil_id", "type": "text", "description": "Coil id (lot id)" },
+          { "name": "slab_id", "type": "text", "description": "Parent slab" },
+          { "name": "order_id", "type": "text", "description": "Customer order the coil is applied to" },
+          { "name": "grade", "type": "text", "description": "Steel grade" },
+          { "name": "gauge_mm", "type": "number", "unit": "mm", "description": "Measured mean exit gauge" },
+          { "name": "width_mm", "type": "number", "unit": "mm", "description": "Strip width" },
+          { "name": "weight_t", "type": "number", "unit": "t", "description": "Coil weight" },
+          { "name": "finish_temp_c", "type": "number", "unit": "degC", "description": "Mean finishing temperature" },
+          { "name": "coiling_temp_c", "type": "number", "unit": "degC", "description": "Mean coiling temperature" },
+          { "name": "rolled_utc", "type": "timestamp", "description": "Coiling complete" },
+          { "name": "status", "type": "text", "description": "released, on_hold or shipped" }
+        ]
+      },
+      {
+        "name": "rolling_schedule", "description": "Hot mill rolling rounds (between work-roll changes)", "key": "round_id",
+        "columns": [
+          { "name": "round_id", "type": "text", "description": "Rolling round id" },
+          { "name": "grade", "type": "text", "description": "Lead grade of the round" },
+          { "name": "width_mm", "type": "number", "unit": "mm", "description": "Lead width (rounds roll wide to narrow)" },
+          { "name": "gauge_mm", "type": "number", "unit": "mm", "description": "Target gauge" },
+          { "name": "tons_planned", "type": "number", "unit": "t", "description": "Planned tonnage" },
+          { "name": "planned_start_utc", "type": "timestamp", "description": "Planned start" },
+          { "name": "status", "type": "text", "description": "planned, rolling or complete" }
+        ]
+      },
+      {
+        "name": "customer_orders", "description": "Hot-rolled coil orders", "key": "order_id",
+        "columns": [
+          { "name": "order_id", "type": "text", "description": "Order number" },
+          { "name": "customer", "type": "text", "description": "Customer name" },
+          { "name": "grade", "type": "text", "description": "Steel grade" },
+          { "name": "width_mm", "type": "number", "unit": "mm", "description": "Ordered width" },
+          { "name": "gauge_mm", "type": "number", "unit": "mm", "description": "Ordered gauge" },
+          { "name": "quantity_t", "type": "number", "unit": "t", "description": "Ordered tonnage" },
+          { "name": "rolled_t", "type": "number", "unit": "t", "description": "Tonnage rolled so far" },
+          { "name": "ordered_utc", "type": "timestamp", "description": "Order time" },
+          { "name": "due_utc", "type": "timestamp", "description": "Due date" },
+          { "name": "status", "type": "text", "description": "open, rolling, complete or late" }
+        ]
+      },
+      {
+        "name": "quality_holds", "description": "Heats and coils held for disposition", "key": "hold_id",
+        "columns": [
+          { "name": "hold_id", "type": "text", "description": "Hold id" },
+          { "name": "lot_id", "type": "text", "description": "Held heat or coil" },
+          { "name": "check_id", "type": "text", "description": "Quality check that failed" },
+          { "name": "reason", "type": "text", "description": "Parameter out of limits" },
+          { "name": "held_utc", "type": "timestamp", "description": "Hold time" },
+          { "name": "released_utc", "type": "timestamp", "description": "Release time" },
+          { "name": "disposition", "type": "text", "description": "regrade, release or scrap" }
+        ]
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "heat_tapped", "on": "operation.finished:eaf_heat", "table": "heats", "action": "insert", "key": "lot.id",
+      "set": {
+        "furnace_id": "asset.id",
+        "grade": "order.current.grade",
+        "scrap_charged_t": "consumed('scrap')",
+        "tap_weight_t": "lot.quantity",
+        "tap_temp_c": "signal('Melt.EAF1.TapTempC')",
+        "power_on_minutes": "phase_minutes('bore_in') + phase_minutes('meltdown') + phase_minutes('refine')",
+        "tap_to_tap_minutes": "minutes_since(previous.finished)",
+        "energy_mwh": "integral('Melt.EAF1.PowerMW') / 60",
+        "oxygen_nm3": "consumed('oxygen')",
+        "tapped_utc": "now"
+      }
+    },
+    {
+      "id": "lf_samples", "on": "quality.result:lf_final_chemistry", "table": "heat_chemistry", "action": "insert", "key": "lot.id + '-lf_final'",
+      "set": {
+        "heat_id": "lot.id", "sample_point": "'lf_final'",
+        "carbon_pct": "result('C')", "manganese_pct": "result('Mn')", "silicon_pct": "result('Si')",
+        "phosphorus_pct": "result('P')", "sulfur_pct": "result('S')", "in_spec": "result.passed", "sampled_utc": "now"
+      }
+    },
+    {
+      "id": "slab_cut", "on": "lot.created:slab", "table": "slabs", "action": "insert", "key": "lot.id",
+      "set": {
+        "heat_id": "lot.parent.id", "strand": "1 + lot.sequence % 2", "grade": "order.current.grade",
+        "width_mm": "order.current.width_mm", "thickness_mm": 150, "length_m": "uniform(9.5, 11.0)",
+        "weight_t": "lot.quantity", "cast_utc": "now", "status": "'in_yard'"
+      }
+    },
+    {
+      "id": "slab_charged", "on": "operation.started:rhf_heat", "table": "slabs", "action": "update", "key": "lot.input.id",
+      "set": { "status": "'charged'" }
+    },
+    {
+      "id": "coil_made", "on": "lot.created:coil", "table": "coils", "action": "insert", "key": "lot.id",
+      "set": {
+        "slab_id": "lot.parent.id", "order_id": "order.current.id", "grade": "order.current.grade",
+        "gauge_mm": "mean('Roll.FM1.ExitGaugeMm', lot.duration)", "width_mm": "order.current.width_mm",
+        "weight_t": "lot.quantity", "finish_temp_c": "mean('Roll.FM1.FinishTempC', lot.duration)",
+        "coiling_temp_c": "mean('Roll.DC1.CoilingTempC', lot.duration)", "rolled_utc": "now", "status": "'released'"
+      }
+    },
+    {
+      "id": "order_progress", "on": "lot.created:coil", "table": "customer_orders", "action": "update", "key": "order.current.id",
+      "set": { "rolled_t": "row.rolled_t + lot.quantity", "status": "if(row.rolled_t + lot.quantity >= row.quantity_t, 'complete', 'rolling')" }
+    },
+    {
+      "id": "late_orders", "on": "timer:1h", "table": "customer_orders", "action": "update", "key": "row.order_id",
+      "when": "row.status != 'complete' and now > row.due_utc",
+      "set": { "status": "'late'" }
+    }
+  ],
+  "signals": [
+    { "tag": "Melt.EAF1.State", "asset": "EAF1", "name": "EAF1 state", "type": "text", "sample": "1m", "formula": "asset.state" },
+    { "tag": "Melt.EAF1.PowerMW", "asset": "EAF1", "name": "EAF1 active power", "unit": "MW", "type": "number", "sample": "10s",
+      "formula": "if(phase in ('bore_in', 'meltdown'), 98, if(phase == 'refine', 82, 0))", "noise": { "kind": "gaussian", "amount": 4 }, "range": [0, 140] },
+    { "tag": "Melt.EAF1.ElectrodeCurrentKA", "asset": "EAF1", "name": "EAF1 mean electrode current", "unit": "kA", "type": "number", "sample": "10s",
+      "formula": "signal('Melt.EAF1.PowerMW') * 0.62", "noise": { "kind": "gaussian", "amount": 2.5 }, "range": [0, 90] },
+    { "tag": "Melt.EAF1.TapTempC", "asset": "EAF1", "name": "EAF1 tap temperature", "unit": "degC", "type": "number", "sample": "1m",
+      "formula": "hold_last(if(phase == 'tap', normal(1625, 12), previous))", "range": [1500, 1700] },
+    { "tag": "Melt.EAF1.ArmHydPressureBar", "asset": "EAF1", "name": "EAF1 electrode arm hydraulic pressure", "unit": "bar", "type": "number", "sample": "10s",
+      "formula": "165", "noise": { "kind": "gaussian", "amount": 1.5 }, "range": [0, 250] },
+    { "tag": "Melt.EAF1.OffgasCOPct", "asset": "EAF1", "name": "EAF1 off-gas CO", "unit": "%", "type": "number", "sample": "30s",
+      "formula": "if(phase == 'meltdown', 22, if(phase == 'refine', 30, 3))", "noise": { "kind": "gaussian", "amount": 2 }, "range": [0, 60] },
+    { "tag": "Melt.LF1.SteelTempC", "asset": "LF1", "name": "LF1 steel temperature", "unit": "degC", "type": "number", "sample": "30s",
+      "formula": "ramp(1585, 1600, phase_fraction)", "noise": { "kind": "gaussian", "amount": 3 }, "range": [1500, 1680] },
+    { "tag": "Melt.LF1.ArgonFlowNm3h", "asset": "LF1", "name": "LF1 argon stirring flow", "unit": "Nm3/h", "type": "number", "sample": "30s",
+      "formula": "if(phase == 'trim', 35, if(asset.category == 'running', 12, 0))", "noise": { "kind": "uniform", "amount": 2 }, "range": [0, 60] },
+    { "tag": "Cast.CC1.State", "asset": "CC1", "name": "CC1 state", "type": "text", "sample": "1m", "formula": "asset.state" },
+    { "tag": "Cast.CC1.CastSpeedMpm", "asset": "CC1", "name": "CC1 casting speed", "unit": "m/min", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', clamp(1.05 + 0.4 * buffer.ladle_queue.fill, 1.0, 1.6), 0)", "noise": { "kind": "gaussian", "amount": 0.01 }, "range": [0, 1.8] },
+    { "tag": "Cast.CC1.MoldLevelMm", "asset": "CC1", "name": "CC1 mold level", "unit": "mm", "type": "number", "sample": "1s",
+      "formula": "if(asset.category == 'running', 90, 0)", "noise": { "kind": "gaussian", "amount": 1.2 }, "range": [0, 130] },
+    { "tag": "Cast.CC1.MoldWaterDeltaC", "asset": "CC1", "name": "CC1 mold cooling water temperature rise", "unit": "degC", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', 6 + 2 * signal('Cast.CC1.CastSpeedMpm'), 1)", "noise": { "kind": "gaussian", "amount": 0.2 }, "range": [0, 15] },
+    { "tag": "Cast.CC1.Seg6BearingTempC", "asset": "CC1", "name": "CC1 segment 6 bearing temperature", "unit": "degC", "type": "number", "sample": "1m",
+      "formula": "if(asset.category == 'running', 58, 40)", "noise": { "kind": "gaussian", "amount": 0.8 }, "range": [20, 130] },
+    { "tag": "Cast.TUN1.SteelTempC", "asset": "TUN1", "name": "Tundish steel temperature", "unit": "degC", "type": "number", "sample": "30s",
+      "formula": "if(asset.state == 'in_use', 1548, 1100)", "noise": { "kind": "gaussian", "amount": 2.5 }, "range": [900, 1600] },
+    { "tag": "Cast.TUN1.WeightT", "asset": "TUN1", "name": "Tundish steel weight", "unit": "t", "type": "number", "sample": "10s",
+      "formula": "if(asset.state == 'in_use', 30, 0)", "noise": { "kind": "gaussian", "amount": 0.6 }, "range": [0, 40] },
+    { "tag": "Roll.RHF1.Zone5TempC", "asset": "RHF1", "name": "RHF1 soak zone temperature", "unit": "degC", "type": "number", "sample": "30s",
+      "formula": "if(asset.category == 'down', 1150, 1265)", "noise": { "kind": "gaussian", "amount": 3 }, "range": [900, 1320] },
+    { "tag": "Roll.RHF1.DischargeTempC", "asset": "RHF1", "name": "RHF1 slab discharge temperature", "unit": "degC", "type": "number", "sample": "30s",
+      "formula": "signal('Roll.RHF1.Zone5TempC') - 25", "noise": { "kind": "gaussian", "amount": 4 }, "range": [900, 1300] },
+    { "tag": "Roll.RHF1.GasFlowNm3h", "asset": "RHF1", "name": "RHF1 natural gas flow", "unit": "Nm3/h", "type": "number", "sample": "30s",
+      "formula": "if(asset.category == 'running', 11500, 4000)", "noise": { "kind": "gaussian", "amount": 250 }, "range": [0, 16000] },
+    { "tag": "Roll.RM1.ExitTempC", "asset": "RM1", "name": "RM1 transfer bar exit temperature", "unit": "degC", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', signal('Roll.RHF1.DischargeTempC') - 160, 0)", "noise": { "kind": "gaussian", "amount": 5 }, "range": [0, 1200] },
+    { "tag": "Roll.FM1.State", "asset": "FM1", "name": "FM1 state", "type": "text", "sample": "1m", "formula": "asset.state" },
+    { "tag": "Roll.FM1.SpeedMps", "asset": "FM1", "name": "FM1 F6 exit speed", "unit": "m/s", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', 9.5, 0)", "noise": { "kind": "gaussian", "amount": 0.15 }, "range": [0, 15] },
+    { "tag": "Roll.FM1.ExitGaugeMm", "asset": "FM1", "name": "FM1 exit gauge", "unit": "mm", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', order.current.gauge_mm, 0)", "noise": { "kind": "gaussian", "amount": 0.015 }, "range": [0, 12.7] },
+    { "tag": "Roll.FM1.FinishTempC", "asset": "FM1", "name": "FM1 finishing temperature", "unit": "degC", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', 870, 0)", "noise": { "kind": "gaussian", "amount": 6 }, "range": [0, 950] },
+    { "tag": "Roll.FM1.F3BearingVibMmS", "asset": "FM1", "name": "FM1 F3 work-roll chock vibration", "unit": "mm/s", "type": "number", "sample": "1m",
+      "formula": "if(asset.category == 'running', 2.2, 0.3)", "noise": { "kind": "gaussian", "amount": 0.2 }, "range": [0, 15] },
+    { "tag": "Roll.FM1.ChockLubePressureBar", "asset": "FM1", "name": "FM1 chock oil-air lubrication pressure", "unit": "bar", "type": "number", "sample": "1m",
+      "formula": "4.2", "noise": { "kind": "gaussian", "amount": 0.05 }, "range": [0, 6] },
+    { "tag": "Roll.DC1.CoilingTempC", "asset": "DC1", "name": "DC1 coiling temperature", "unit": "degC", "type": "number", "sample": "10s",
+      "formula": "if(asset.category == 'running', 620, 0)", "noise": { "kind": "gaussian", "amount": 8 }, "range": [0, 720] },
+    { "tag": "Site.Utility.PlantLoadMW", "name": "Site electrical load", "unit": "MW", "type": "number", "sample": "1m",
+      "formula": "signal('Melt.EAF1.PowerMW') + if(asset('LF1').category == 'running', 16, 0) + 22", "noise": { "kind": "gaussian", "amount": 1 }, "range": [0, 200] }
+  ],
+  "quality": [
+    {
+      "id": "lf_final_chemistry", "name": "LF final chemistry", "on": "operation.finished:lf_treat",
+      "parameters": [
+        { "name": "C", "unit": "%", "target": 0.18, "low": 0.15, "high": 0.22, "value": "normal(0.18, 0.012)" },
+        { "name": "Mn", "unit": "%", "target": 0.85, "low": 0.6, "high": 1.05, "value": "normal(0.85, 0.05)" },
+        { "name": "Si", "unit": "%", "target": 0.22, "low": 0.15, "high": 0.35, "value": "normal(0.22, 0.03)" },
+        { "name": "P", "unit": "%", "target": 0.012, "low": 0, "high": 0.03, "value": "normal(0.012, 0.004)" },
+        { "name": "S", "unit": "%", "target": 0.008, "low": 0, "high": 0.025, "value": "normal(0.008, 0.003)" }
+      ],
+      "onFail": { "holdTable": "quality_holds", "release": "uniform(2h, 8h)", "disposition": "regrade" }
+    },
+    {
+      "id": "coil_gauge", "name": "Coil gauge deviation", "on": "lot.created:coil",
+      "parameters": [
+        { "name": "gauge_dev_pct", "unit": "%", "target": 0, "low": -3, "high": 3, "value": "normal(0, 0.9)" }
+      ],
+      "onFail": { "holdTable": "quality_holds", "release": "uniform(4h, 24h)", "disposition": "release" }
+    }
+  ],
+  "stories": [
+    {
+      "id": "f3_bearing",
+      "title": "The bearing that keeps failing",
+      "pitch": "FM1's F3 work-roll chock bearing has failed three times in two weeks. Each failure stops the hot mill for about three hours and backs slabs up into the yard. A caster mold-level wobble at the same time looks related but is not; the real cause is the chock lubrication pressure, which has drifted down since a pump seal change.",
+      "audienceLink": "Reliability and operations leaders see how joining maintenance work orders, downtime and process tags in one place separates a red herring from the root cause in minutes instead of a week of meetings.",
+      "events": [
+        { "id": "lube_drift", "at": "-21d", "kind": "hidden_cause", "target": "Roll.FM1.ChockLubePressureBar",
+          "parameters": { "drop": 1.4, "rampDays": 12 }, "reveals": "Chock oil-air lubrication pressure has drifted down since the pump seal change." },
+        { "id": "first_failure", "at": "-14d6h", "kind": "fail", "target": "fm1_work_roll_bearing" },
+        { "id": "mold_wobble", "at": "-12d", "kind": "red_herring", "target": "Cast.CC1.MoldLevelMm",
+          "parameters": { "amplitudeMm": 6, "hours": 10 }, "reveals": "Mold-level swings come from slide-gate wear on CC1 and are unrelated to FM1." },
+        { "id": "second_failure", "at": "-8d3h", "kind": "fail", "target": "fm1_work_roll_bearing" },
+        { "id": "vibration_rise", "at": "-3d", "kind": "degrade", "target": "fm1_work_roll_bearing", "parameters": { "leadHours": 60 } },
+        { "id": "third_failure", "at": "-1d4h", "kind": "fail", "target": "fm1_work_roll_bearing" },
+        { "id": "rca_request", "at": "-2h", "kind": "note", "target": "FM1", "reveals": "The reliability engineer opens a root-cause investigation on F3." }
+      ]
+    }
+  ],
+  "kpis": [
+    { "id": "heats_per_day", "name": "Heats per day", "unit": "heats", "formula": "count('heats', 24h)" },
+    { "id": "caster_utilization", "name": "Caster utilization", "unit": "%", "formula": "100 * time_in('CC1', 'running', 24h) / 24h" },
+    { "id": "metallic_yield", "name": "Metallic yield (scrap to coil)", "unit": "%", "formula": "100 * produced('coil', 7d) / consumed('scrap', 7d)" },
+    { "id": "fm1_mttr", "name": "FM1 mean time to repair", "unit": "min", "formula": "mean_repair_minutes('FM1', 30d)" }
+  ]
+}

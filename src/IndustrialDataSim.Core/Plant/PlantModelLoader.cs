@@ -749,117 +749,38 @@ public static partial class PlantModelLoader
     }
 
     // ---- small typed readers; each reports a precise path and a correction ----
+    // The readers live in JsonReaders (shared with the plant-design loader); this
+    // style keeps the plant model's original codes and messages unchanged.
+
+    private static readonly JsonReaders Readers = new(new JsonReaderStyle("plant", "session", " Demo plants are deliberately small.", Identifier(),
+        "Use 1–32 letters, digits or hyphens, starting with a letter. Ids become tag path segments and record keys.", 200));
 
     private static List<T> List<T>(JsonElement parent, string name, string path, int minimum, int maximum, ValidationErrors errors,
-        Func<JsonElement, string, T> read, bool optional = false)
-    {
-        var result = new List<T>();
-        if (!parent.TryGetProperty(name, out var array))
-        {
-            if (!optional || minimum > 0) errors.Add(new("plant.required", $"{path}.{name}", FormattableString.Invariant($"Supply {name} as an array of {minimum}–{maximum} items.")));
-            return result;
-        }
-        if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() < minimum || array.GetArrayLength() > maximum)
-        {
-            errors.Add(new("plant.invalid_count", $"{path}.{name}", FormattableString.Invariant($"Supply {name} as an array of {minimum}–{maximum} items. Demo plants are deliberately small.")));
-            return result;
-        }
-        int index = 0;
-        foreach (var item in array.EnumerateArray())
-        {
-            string itemPath = $"{path}.{name}[{index++}]";
-            if (item.ValueKind != JsonValueKind.Object && item.ValueKind != JsonValueKind.String)
-            {
-                errors.Add(new("plant.object_required", itemPath, "Expected an object."));
-                continue;
-            }
-            result.Add(read(item, itemPath));
-        }
-        return result;
-    }
+        Func<JsonElement, string, T> read, bool optional = false) => Readers.List(parent, name, path, minimum, maximum, errors, read, optional);
 
-    private static string? Text(JsonElement item, string name, string path, ValidationErrors errors)
-    {
-        if (item.ValueKind != JsonValueKind.Object) return null;
-        string? value = SessionDefinitionLoader.ReadString(item, name, path, errors);
-        if (value is not null && (value.Length == 0 || value.Length > 200))
-        {
-            errors.Add(new("plant.invalid_text", $"{path}.{name}", "Use 1–200 characters."));
-            return null;
-        }
-        return value;
-    }
+    private static string? Text(JsonElement item, string name, string path, ValidationErrors errors) => Readers.Text(item, name, path, errors);
 
-    private static string? Id(JsonElement item, string name, string path, ValidationErrors errors)
-    {
-        string? value = Text(item, name, path, errors);
-        if (value is not null && !Identifier().IsMatch(value))
-        {
-            errors.Add(new("plant.invalid_id", $"{path}.{name}", "Use 1–32 letters, digits or hyphens, starting with a letter. Ids become tag path segments and record keys."));
-            return null;
-        }
-        return value;
-    }
+    private static string? Id(JsonElement item, string name, string path, ValidationErrors errors) => Readers.Id(item, name, path, errors);
 
-    private static int Integer(JsonElement item, string name, string path, int minimum, int maximum, ValidationErrors errors)
-    {
-        if (item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number >= minimum && number <= maximum)
-            return number;
-        errors.Add(new("plant.invalid_integer", $"{path}.{name}", FormattableString.Invariant($"Supply an integer from {minimum} through {maximum}.")));
-        return minimum;
-    }
+    private static int Integer(JsonElement item, string name, string path, int minimum, int maximum, ValidationErrors errors) =>
+        Readers.Integer(item, name, path, minimum, maximum, errors);
 
-    private static double Number(JsonElement item, string name, string path, double minimum, double maximum, ValidationErrors errors)
-    {
-        if (item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) &&
-            double.IsFinite(number) && number >= minimum && number <= maximum)
-            return number;
-        errors.Add(new("plant.invalid_number", $"{path}.{name}", FormattableString.Invariant($"Supply a number from {minimum} through {maximum}.")));
-        return minimum;
-    }
+    private static double Number(JsonElement item, string name, string path, double minimum, double maximum, ValidationErrors errors) =>
+        Readers.Number(item, name, path, minimum, maximum, errors);
 
     private static PlantRange Range(JsonElement item, string name, string path, double minimum, double maximum, ValidationErrors errors)
     {
-        if (!item.TryGetProperty(name, out var range) || range.ValueKind != JsonValueKind.Object)
-        {
-            errors.Add(new("plant.range_required", $"{path}.{name}", "Supply an object with minimum and maximum."));
-            return new(minimum, minimum);
-        }
-        SessionDefinitionLoader.CheckProperties(range, ["minimum", "maximum"], $"{path}.{name}", errors);
-        double low = Number(range, "minimum", $"{path}.{name}", minimum, maximum, errors), high = Number(range, "maximum", $"{path}.{name}", minimum, maximum, errors);
-        if (low > high) errors.Add(new("plant.invalid_range", $"{path}.{name}", "maximum must be at least minimum."));
+        var (low, high) = Readers.Range(item, name, path, minimum, maximum, errors);
         return new(low, high);
     }
 
-    private static DateTimeOffset? Utc(JsonElement item, string name, string path, ValidationErrors errors)
-    {
-        string? text = Text(item, name, path, errors);
-        if (text is not null && text.EndsWith('Z') && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var value))
-            return value.ToUniversalTime();
-        if (text is not null) errors.Add(new("plant.invalid_utc", $"{path}.{name}", "Use an ISO 8601 UTC time ending in Z, for example 2026-11-20T00:00:00Z."));
-        return null;
-    }
+    private static DateTimeOffset? Utc(JsonElement item, string name, string path, ValidationErrors errors) => Readers.Utc(item, name, path, errors);
 
-    private static TimeSpan? Signed(string? text)
-    {
-        if (text is null || text.Length < 3 || text[0] is not ('-' or '+')) return null;
-        var span = BackfillResolver.ParseDuration(text[1..]);
-        return span is null ? null : text[0] == '-' ? -span.Value : span.Value;
-    }
+    private static TimeSpan? Signed(string? text) => JsonReaders.RelativeTime(text);
 
-    private static void Unique(IEnumerable<string> values, string path, string what, ValidationErrors errors)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var value in values)
-            if (value.Length > 0 && !seen.Add(value))
-                errors.Add(new("plant.duplicate_id", path, $"Each {what} must be unique (case-insensitive)."));
-    }
+    private static void Unique(IEnumerable<string> values, string path, string what, ValidationErrors errors) => Readers.Unique(values, path, what, errors);
 
-    private static string Invalid(ValidationErrors errors, string path, string code, string message)
-    {
-        errors.Add(new(code, path, message));
-        return "";
-    }
+    private static string Invalid(ValidationErrors errors, string path, string code, string message) => JsonReaders.Invalid(errors, path, code, message);
 
     [GeneratedRegex("^[A-Z][A-Za-z0-9]{1,31}$", RegexOptions.CultureInvariant)] private static partial Regex SimulationName();
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9-]{0,31}$", RegexOptions.CultureInvariant)] private static partial Regex Identifier();

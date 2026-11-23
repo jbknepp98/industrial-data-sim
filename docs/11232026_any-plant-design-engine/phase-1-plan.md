@@ -179,16 +179,16 @@ limits; `PlantModelLoader` tests untouched and passing after the reader move.
 <success-criteria>
 
 <automated-verification>
-- [ ] Build: `../working-copy/.tools/dotnet/dotnet build -c Release` with no new warnings
-- [ ] New tests: `../working-copy/.tools/dotnet/dotnet test tests/IndustrialDataSim.Tests -c Release --filter "FullyQualifiedName~DesignLoader"`
-- [ ] Full suite passes, including all 2.0 loader tests unchanged
+- [x] Build: `../working-copy/.tools/dotnet/dotnet build -c Release` with no new warnings
+- [x] New tests: `../working-copy/.tools/dotnet/dotnet test tests/IndustrialDataSim.Tests -c Release --filter "FullyQualifiedName~DesignLoader"`
+- [x] Full suite passes, including all 2.0 loader tests unchanged
 </automated-verification>
 
 <end-to-end-verification>
-- [ ] Load the steel fixture through a tiny test harness and print the summary (areas, assets, tables, signals counts)
-- [ ] Corrupt the fixture five ways (unknown area, buffer material mismatch, reserved table name, duplicate tag, story event outside window): each reports the expected code and path, all in one run
-- [ ] Read `docs/plant-design-format.md` against the loader: every check in code is documented
-- [ ] Regression: `git diff main -- src/IndustrialDataSim.Core/Plant/PlantModelLoader.cs` shows only the reader move
+- [x] Load the steel fixture through a tiny test harness and print the summary (areas, assets, tables, signals counts)
+- [x] Corrupt the fixture five ways (unknown area, buffer material mismatch, reserved table name, duplicate tag, story event outside window): each reports the expected code and path, all in one run
+- [x] Read `docs/plant-design-format.md` against the loader: every check in code is documented
+- [x] Regression: `git diff main -- src/IndustrialDataSim.Core/Plant/PlantModelLoader.cs` shows only the reader move
 
 **Verification Agent Team**: after automated verification, a verification team runs the items above (Bash) and reports pass or fail for each.
 </end-to-end-verification>

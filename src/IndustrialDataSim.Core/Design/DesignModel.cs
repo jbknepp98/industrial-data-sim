@@ -1,0 +1,287 @@
+namespace IndustrialDataSim.Core.Design;
+
+// The typed plant design (format kind "plant-design", schemaVersion 1). A design
+// is written by the AI in the interview (or by hand) and run by the 3.0 engine.
+// The format is industry-neutral: products, cases and SKUs are only one kind of
+// material, and a plant may have no materials at all (a data center hall).
+// Reference: docs/plant-design-format.md. Records are immutable; the loader
+// builds them only after every check has passed.
+
+/// <summary>
+/// A formula kept as text. Phase 1 checks only presence and length; the formula
+/// language (Phase 2) compiles it. <see cref="Path"/> is the JSON path the text
+/// came from, so a compile error can point at the exact field.
+/// </summary>
+public sealed record FormulaText(string Text, string Path);
+
+/// <summary>A loaded, fully validated plant design.</summary>
+/// <param name="Simulation">PascalCase plant name; it names the tag root and the Historian Dataset.</param>
+/// <param name="TablePrefix">Lower-case simulation plus "_"; every table of the plant starts with it.</param>
+/// <param name="Seed">Seed for every random stream; the same design, seed and anchor give the same history.</param>
+/// <param name="Backfill">How far before the anchor the plant's history starts.</param>
+/// <param name="StartUtc">Anchor minus backfill, rounded down to the whole minute.</param>
+/// <param name="AnchorUtc">"Now" as supplied to the loader; story times are relative to it.</param>
+public sealed record PlantDesign(
+    string Simulation,
+    string TablePrefix,
+    ulong Seed,
+    TimeSpan Backfill,
+    DateTimeOffset StartUtc,
+    DateTimeOffset AnchorUtc,
+    DesignSite Site,
+    IReadOnlyList<DesignUnit> Units,
+    IReadOnlyList<DesignMaterial> Materials,
+    IReadOnlyList<DesignArea> Areas,
+    IReadOnlyList<DesignAsset> Assets,
+    IReadOnlyList<DesignBuffer> Buffers,
+    IReadOnlyList<DesignOperation> Operations,
+    IReadOnlyList<DesignDemand> Demand,
+    DesignPeople People,
+    IReadOnlyList<DesignFailure> Failures,
+    DesignTables Tables,
+    IReadOnlyList<DesignRule> Rules,
+    IReadOnlyList<DesignSignal> Signals,
+    IReadOnlyList<DesignQuality> Quality,
+    IReadOnlyList<DesignStory> Stories,
+    IReadOnlyList<DesignKpi> Kpis);
+
+/// <summary>The one site the plant represents. <paramref name="TimeZone"/> is an IANA id used for shift-local display.</summary>
+public sealed record DesignSite(string Name, string Industry, string Description, string TimeZone);
+
+/// <summary>Physical dimension of a unit; the engine only adds quantities of the same dimension.</summary>
+public enum UnitDimension { Mass, Volume, Count, Length, Area, Energy, Power, Time, Temperature, Pressure, Flow, Ratio, Other }
+
+/// <summary>A unit of measure. Built-in units (see <see cref="DesignUnits.BuiltIn"/>) need not be declared.</summary>
+public sealed record DesignUnit(string Id, string Name, UnitDimension Dimension);
+
+/// <summary>Anything that moves between assets: raw materials, intermediates, products. Quantities are in <paramref name="Unit"/>.</summary>
+public sealed record DesignMaterial(string Id, string Name, string Unit);
+
+/// <summary>How an area works; the browser and guide describe it, the engine does not depend on it.</summary>
+public enum AreaProcess { Batch, Continuous, Discrete, Service }
+
+/// <summary>A part of the site (melt shop, data hall, cell culture suite).</summary>
+public sealed record DesignArea(string Id, string Name, AreaProcess Process);
+
+/// <summary>
+/// What a state means to the engine and the browser: utilization counts Running,
+/// downtime counts Down and Maintenance, starvation and blocking come from buffers.
+/// </summary>
+public enum StateCategory { Running, Idle, Starved, Blocked, Setup, Down, Maintenance, Standby, Offline }
+
+/// <summary>One state of an asset's state machine.</summary>
+public sealed record DesignState(string Id, StateCategory Category);
+
+/// <summary>
+/// A state change. The engine takes it when <see cref="When"/> becomes true or
+/// <see cref="After"/> has elapsed in <see cref="From"/> (at least one is set).
+/// Higher <see cref="Priority"/> wins when several fire at the same instant.
+/// </summary>
+public sealed record DesignTransition(string From, string To, FormulaText? When, FormulaText? After, int Priority);
+
+/// <summary>
+/// An asset: a piece of equipment or a system with its own state machine.
+/// <see cref="Type"/> is free text (for example "electric_arc_furnace") for people and the AI;
+/// the engine never branches on it.
+/// </summary>
+public sealed record DesignAsset(
+    string Id,
+    string Area,
+    string Name,
+    string Type,
+    string? Parent,
+    IReadOnlyList<DesignState> States,
+    string InitialState,
+    IReadOnlyList<DesignTransition> Transitions,
+    IReadOnlyDictionary<string, object> Attributes);
+
+/// <summary>
+/// A store of one material between assets. Upstream assets (<see cref="From"/>) fill it,
+/// downstream assets (<see cref="To"/>) draw from it; an empty buffer starves, a full one blocks.
+/// </summary>
+public sealed record DesignBuffer(string Id, string Material, double Capacity, double Initial, IReadOnlyList<string> From, IReadOnlyList<string> To);
+
+/// <summary>How an operation turns inputs into outputs over time.</summary>
+public enum OperationMode { Batch, Continuous, Discrete }
+
+/// <summary>A material input or output of an operation. <see cref="Quantity"/> is per batch, per hour or per cycle by mode.</summary>
+public sealed record DesignFlow(string Material, string? Buffer, FormulaText Quantity);
+
+/// <summary>A named step of a batch operation (charge, melt, refine, tap).</summary>
+public sealed record DesignPhase(string Id, string Name, FormulaText Duration);
+
+/// <summary>
+/// What an asset does with material while in one of <see cref="RunsIn"/>. Batch uses
+/// <see cref="Duration"/>, continuous <see cref="Rate"/> (per hour), discrete <see cref="Cycle"/>.
+/// </summary>
+public sealed record DesignOperation(
+    string Id,
+    string Asset,
+    OperationMode Mode,
+    IReadOnlyList<string> RunsIn,
+    IReadOnlyList<DesignFlow> Consumes,
+    IReadOnlyList<DesignFlow> Produces,
+    FormulaText? Duration,
+    FormulaText? Rate,
+    FormulaText? Cycle,
+    IReadOnlyList<DesignPhase> Phases,
+    string? LotPrefix,
+    string? RecipeFrom);
+
+/// <summary>Kind of demand generator: customer orders, dispatch calls, a load profile, or calendar entries.</summary>
+public enum DemandKind { Orders, Dispatch, Profile, Calendar }
+
+/// <summary>A generator that writes a row to <see cref="Table"/> every <see cref="Every"/>.</summary>
+public sealed record DesignDemand(
+    string Id,
+    DemandKind Kind,
+    string Table,
+    TimeSpan Every,
+    FormulaText Quantity,
+    string? Material,
+    FormulaText? Due,
+    IReadOnlyDictionary<string, FormulaText> Fields);
+
+/// <summary>A shift; shifts tile the 24 UTC hours exactly once.</summary>
+public sealed record DesignShift(string Id, string Name, int StartHour, int Hours);
+
+/// <summary>A job role (operator, maintenance technician, QA reviewer).</summary>
+public sealed record DesignRole(string Id, string Name);
+
+/// <summary>A skill work needs; a failure is repaired only by someone with its skill.</summary>
+public sealed record DesignSkill(string Id, string Name);
+
+/// <summary>A person on a shift with skills.</summary>
+public sealed record DesignPerson(string Id, string Name, string Role, string Shift, IReadOnlyList<string> Skills);
+
+/// <summary>Shifts, roles, skills and people.</summary>
+public sealed record DesignPeople(IReadOnlyList<DesignShift> Shifts, IReadOnlyList<DesignRole> Roles, IReadOnlyList<DesignPerson> People, IReadOnlyList<DesignSkill> Skills);
+
+/// <summary>
+/// A signal change that precedes a failure: <see cref="Change"/> is a formula over the
+/// warning fraction (0 at <see cref="LeadHours"/> before the failure, 1 at the failure).
+/// </summary>
+public sealed record DesignSymptom(string Signal, FormulaText Change, double LeadHours);
+
+/// <summary>
+/// A failure mode of an asset. Time to failure is drawn per mode from its own random
+/// stream (mean <see cref="MtbfHours"/> running hours); detection takes
+/// <see cref="DetectionMinutes"/>; repair takes <see cref="Mttr"/> minutes by someone with <see cref="Skill"/>.
+/// </summary>
+public sealed record DesignFailure(
+    string Id,
+    string Asset,
+    string Name,
+    double MtbfHours,
+    FormulaText Mttr,
+    string Skill,
+    int DetectionMinutes,
+    IReadOnlyList<DesignSymptom> Symptoms,
+    string Category);
+
+/// <summary>Column type of a domain table.</summary>
+public enum ColumnType { Text, Number, Integer, Boolean, Timestamp }
+
+/// <summary>A column of a domain table.</summary>
+public sealed record DesignColumn(string Name, ColumnType Type, string? Unit, string Description);
+
+/// <summary>An AI-designed table; the engine adds the standard columns.</summary>
+public sealed record DesignTable(string Name, string Description, string Key, IReadOnlyList<DesignColumn> Columns);
+
+/// <summary>Core table display names (by core table name) and the domain tables.</summary>
+public sealed record DesignTables(IReadOnlyDictionary<string, string> CoreRename, IReadOnlyList<DesignTable> Domain);
+
+/// <summary>What a rule does to its table.</summary>
+public enum RuleAction { Insert, Update }
+
+/// <summary>
+/// A parsed event pattern. <see cref="Kind"/> is the event family (for example
+/// "operation.finished", "asset.state", "timer"); <see cref="Target"/> the id it names
+/// (an operation, asset, failure, material, demand, quality check or story);
+/// <see cref="Detail"/> the second part (asset state or story event id); <see cref="Every"/> a timer period.
+/// </summary>
+public sealed record DesignEventPattern(string Text, string Kind, string? Target, string? Detail, TimeSpan? Every);
+
+/// <summary>
+/// How an event becomes a row: on <see cref="On"/>, insert or update the row of
+/// <see cref="Table"/> with key <see cref="Key"/>, setting each column's formula (when <see cref="When"/> holds).
+/// </summary>
+public sealed record DesignRule(
+    string Id,
+    DesignEventPattern On,
+    string Table,
+    RuleAction Action,
+    FormulaText Key,
+    IReadOnlyDictionary<string, FormulaText> Set,
+    FormulaText? When);
+
+/// <summary>Value type of a tag.</summary>
+public enum SignalType { Number, Integer, Boolean, Text }
+
+/// <summary>Kind of measurement noise added to a tag.</summary>
+public enum NoiseKind { Gaussian, Uniform }
+
+/// <summary>Noise added after the formula: standard deviation (gaussian) or half-width (uniform).</summary>
+public sealed record DesignNoise(NoiseKind Kind, double Amount);
+
+/// <summary>
+/// A Historian tag, sampled every <see cref="Sample"/> from <see cref="Formula"/>.
+/// The engine reports any value outside [<see cref="Minimum"/>, <see cref="Maximum"/>].
+/// </summary>
+public sealed record DesignSignal(
+    string Tag,
+    string? Asset,
+    string Name,
+    string Unit,
+    SignalType Type,
+    TimeSpan Sample,
+    FormulaText Formula,
+    DesignNoise? Noise,
+    double Minimum,
+    double Maximum);
+
+/// <summary>A measured quality parameter with its target and limits.</summary>
+public sealed record DesignQualityParameter(string Name, string Unit, double Target, double Low, double High, FormulaText Value);
+
+/// <summary>What happens when a check fails: a hold row in <see cref="HoldTable"/> released after <see cref="Release"/>.</summary>
+public sealed record DesignQualityFail(string HoldTable, FormulaText Release, string Disposition);
+
+/// <summary>A quality check taken on an event (for example each heat's chemistry).</summary>
+public sealed record DesignQuality(string Id, string Name, DesignEventPattern On, int SampleEvery, IReadOnlyList<DesignQualityParameter> Parameters, DesignQualityFail? OnFail);
+
+/// <summary>What a story event does to the plant.</summary>
+public enum StoryEventKind { Degrade, Fail, Shift, Hold, RedHerring, HiddenCause, Note }
+
+/// <summary>
+/// A planted moment of a story at <see cref="At"/> (relative to the anchor) acting on
+/// <see cref="Target"/> (an asset, signal tag, failure, operation or material id).
+/// </summary>
+public sealed record DesignStoryEvent(string Id, TimeSpan At, StoryEventKind Kind, string Target, IReadOnlyDictionary<string, object> Parameters, string? Reveals);
+
+/// <summary>A story the plant tells: a sequence of planted events written for the audience.</summary>
+public sealed record DesignStory(string Id, string Title, string Pitch, string AudienceLink, IReadOnlyList<DesignStoryEvent> Events);
+
+/// <summary>A key number shown in the browser and the demo guide.</summary>
+public sealed record DesignKpi(string Id, string Name, string Unit, FormulaText Formula);
+
+/// <summary>Units every design may use without declaring them.</summary>
+public static class DesignUnits
+{
+    /// <summary>Built-in units by id (case-sensitive).</summary>
+    public static IReadOnlyDictionary<string, DesignUnit> BuiltIn { get; } = new DesignUnit[]
+    {
+        new("kg", "kilogram", UnitDimension.Mass),
+        new("t", "metric ton", UnitDimension.Mass),
+        new("g", "gram", UnitDimension.Mass),
+        new("lb", "pound", UnitDimension.Mass),
+        new("L", "liter", UnitDimension.Volume),
+        new("mL", "milliliter", UnitDimension.Volume),
+        new("m3", "cubic meter", UnitDimension.Volume),
+        new("gal", "US gallon", UnitDimension.Volume),
+        new("each", "each", UnitDimension.Count),
+        new("m", "meter", UnitDimension.Length),
+        new("m2", "square meter", UnitDimension.Area),
+        new("kWh", "kilowatt hour", UnitDimension.Energy),
+        new("MWh", "megawatt hour", UnitDimension.Energy),
+    }.ToDictionary(u => u.Id, StringComparer.Ordinal);
+}

@@ -29,6 +29,17 @@ The milestones so far:
    in-container hosting, and the packaged image (interview front-end plan,
    phases 1–8, November 22, 2026).
 
+## 3.0 plant designs (in progress)
+
+PlantSim 3.0 adds a second engine that runs a **plant design**: a structured
+description of any plant (steel, a data center hall, a biologics suite), written by
+the AI in the interview. Plants described on this page keep the 2.0 engine. The
+design format, its core tables and every loader error code are documented in
+[plant-design-format.md](plant-design-format.md); the first hand-written design is
+[examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json).
+Status (phase 1 of `docs/11232026_any-plant-design-engine/plan.md`): the format and
+its loader exist; formulas are not yet compiled and nothing runs a design yet.
+
 ## Commands
 
 ```
