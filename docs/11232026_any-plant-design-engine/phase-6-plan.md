@@ -74,7 +74,7 @@ untouched; existing 2.0 store and web tests pass unchanged; registry upgrade on 
 
 <success-criteria>
 <automated-verification>
-- [ ] Build; full suite; `FLOWSIM_TEST_PG=...` Postgres tests pass (writer role, test database)
+- [x] Build; full suite; `FLOWSIM_TEST_PG=...` Postgres tests pass (writer role, test database)
 </automated-verification>
 <end-to-end-verification>
 Ask the owner to confirm the live run before starting.

@@ -200,7 +200,7 @@ public sealed class PlantHostingService : IHostedService
                     Notice = (code, message) => log.Write(code, name, new { message })
                 };
                 Set(name, new(HostingState.Starting, DateTimeOffset.UtcNow));
-                log.Write("plant.started", name, new { dataset = historian is null ? null : target, startUtc = model.StartUtc, lookaheadHours = host.LookaheadHours });
+                log.Write("plant.started", name, new { engine = model.Engine, dataset = historian is null ? null : target, startUtc = model.StartUtc, lookaheadHours = host.LookaheadHours });
                 if (historian is not null) await WarnAboutRetention(name, model, historian, target!);
 
                 long rows = 0, points = 0;
@@ -274,19 +274,19 @@ public sealed class PlantHostingService : IHostedService
 
     private void Set(string simulation, PlantHostingStatus status) => statuses[simulation] = status;
 
-    /// <summary>The stored model at its stored anchor reproduces exactly the history already written.</summary>
-    private PlantModel LoadRegistered(string simulation)
+    /// <summary>
+    /// The stored model at its stored anchor reproduces exactly the history already written.
+    /// The registry's engine column chooses the 2.0 or the 3.0 engine (PlantRuntimeModels).
+    /// </summary>
+    private IPlantRuntimeModel LoadRegistered(string simulation)
     {
         var registration = store.Registration(simulation)
             ?? throw new RuntimeFailure("plant.not_admitted", "This plant is no longer registered in flow_data_sim (it may have been removed). Remove it from this page.");
-        var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
-        if (!loaded.IsValid)
-            throw new RuntimeFailure("plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator. Use the version that admitted it, or remove the plant and approve it again.");
-        return loaded.Model!;
+        return PlantRuntimeModels.Load(registration, "Use the version that admitted it, or remove the plant and approve it again.");
     }
 
     /// <summary>Historian drops points older than the Dataset's purge age; say so up front, as plant run does.</summary>
-    private async Task WarnAboutRetention(string name, PlantModel model, HistorianClient historian, string target)
+    private async Task WarnAboutRetention(string name, IPlantRuntimeModel model, HistorianClient historian, string target)
     {
         await historian.Authenticate(CancellationToken.None);
         var settings = await historian.ReadDatasetSettings(target, CancellationToken.None);

@@ -1,6 +1,7 @@
 -- flow_data_sim bootstrap. Run once as the database owner (flowsim_admin):
 --   psql -v writer_password=... -v reader_password=... -f 01_bootstrap.sql
--- Idempotent: safe to rerun; it never drops or alters a simulation's tables.
+-- Idempotent: safe to rerun; it never drops or alters a simulation's tables (it
+-- only adds the 3.0 registry columns when they are missing).
 
 -- Roles: the simulator writes with flowsim_writer; Connect reads with flowsim_reader.
 SELECT 'CREATE ROLE flowsim_writer LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'flowsim_writer') \gexec
@@ -43,6 +44,17 @@ CREATE TABLE IF NOT EXISTS flowsim_simulations (
   -- created by the simulator on first use.)
   tag_cursor_utc    timestamptz,
   sending_until_utc timestamptz,
-  uncertain_batches bigint NOT NULL DEFAULT 0
+  uncertain_batches bigint NOT NULL DEFAULT 0,
+  -- 3.0: the engine that runs the plant ('plant' = 2.0 engine, 'design' = 3.0
+  -- design engine) and the physical tables created at admission (a JSON array of
+  -- names; removal drops exactly those). NULL for plants admitted before 3.0.
+  engine            text NOT NULL DEFAULT 'plant',
+  tables_json       text
 );
 ALTER TABLE flowsim_simulations OWNER TO flowsim_writer;
+-- Databases bootstrapped before 3.0: add the engine columns (existing plants read as
+-- 'plant'). The simulator also does this on first use when flowsim_writer owns the
+-- table; otherwise it reports plant.registry_upgrade_needed with this SQL.
+ALTER TABLE flowsim_simulations ADD COLUMN IF NOT EXISTS engine text NOT NULL DEFAULT 'plant',
+  ADD COLUMN IF NOT EXISTS tables_json text;
+ALTER TABLE IF EXISTS flowsim_snapshots ADD COLUMN IF NOT EXISTS engine text NOT NULL DEFAULT 'plant';

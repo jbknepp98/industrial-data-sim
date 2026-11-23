@@ -211,6 +211,16 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
 - **Storage:** interviews, their messages and attached files are kept in
   `flow_data_sim` (`flowsim_interviews`, `flowsim_interview_messages`,
   `flowsim_interview_attachments`).
+- **3.0 registry columns (3.0 development builds):** on first start the container
+  adds `engine` and `tables_json` to `flowsim_simulations` and `engine` to
+  `flowsim_snapshots` when they are missing (existing plants read as engine
+  `plant` and run exactly as before; older containers on the same database are not
+  affected). This needs `flowsim_writer` to own those tables, as
+  `deployment/postgres/01_bootstrap.sql` sets up. Hosting loads each plant with the
+  engine its registry row names, so a 3.0 design admitted with
+  `plant design build` and given a row in `flowsim_web_plants` is hosted like a
+  page-built plant; the page does not list it until 3.0 designs can be approved on
+  the page.
 
 ## Troubleshooting
 
@@ -235,6 +245,8 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
 | `browse.historian_unavailable` | The page has no Historian connection (`TIMEBASE_BASE_URL` and the Pulse client settings in `web.env`) |
 | `browse.dataset_unknown` | The page does not know the plant's Dataset (a plant approved before each plant had its own Dataset, with `TIMEBASE_DATASET` unset) |
 | `historian.read_too_large` | More than 32 MB for the trend: choose a shorter range or fewer tags |
+| `plant.registry_upgrade_needed` | The writer role does not own `flowsim_simulations`, so the 3.0 columns could not be added. 2.0 plants are unaffected; to admit a 3.0 design, run the SQL in the message once as the database owner (it is also in `01_bootstrap.sql`) |
+| `plant.engine_mismatch`, `plant.unknown_engine` | The registry row's `engine` and its stored model disagree, or name an engine this version does not know: the row was edited by hand or written by a newer version. Remove the plant and build it again, or use the newer version |
 | `plant.retention_warning` | The plant writes to a Dataset whose purge age is shorter than its backfill (only plants approved with 2.0.0-rc.1, which use `TIMEBASE_DATASET`) |
 
 More detail: [docs/plant-simulation.md](../../docs/plant-simulation.md).

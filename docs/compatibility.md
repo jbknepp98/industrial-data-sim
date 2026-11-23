@@ -1,5 +1,31 @@
 # Compatibility record
 
+## 3.0 development, Phase 6: runtime integration (November 23, 2026, unreleased)
+
+Branch `feature/v3-any-plant`; no image or version yet (3.0.0-rc.1 is Phase 11).
+
+- **Registry schema.** `flowsim_simulations` gains `engine text NOT NULL DEFAULT 'plant'`
+  and `tables_json text`; `flowsim_snapshots` gains `engine text NOT NULL DEFAULT 'plant'`.
+  New databases get them from `deployment/postgres/01_bootstrap.sql`; an existing database
+  gets them on the simulator's first use (`ALTER TABLE … ADD COLUMN IF NOT EXISTS`, only
+  when missing) when `flowsim_writer` owns the tables. Adding a column with a constant
+  default is catalog-only in Postgres 11 and later, and 2.0.0-rc.3 and older name their
+  columns in every statement, so older containers keep working on an upgraded database
+  and their new plants read as engine `plant`. If the writer does not own the tables, the
+  simulator keeps 2.0 plants on the old columns and refuses 3.0 designs with
+  `plant.registry_upgrade_needed`, which names the SQL for the owner. On the owner's
+  `flow_data_sim` (November 23, 2026) the writer owns the registry; the columns were in
+  place after the Phase 6 Postgres tests ran there (the first `PlantStore` use adds them).
+- **Engine choice.** A plant runs on the engine its registry row names (`plant` = 2.0,
+  `design` = 3.0); the stored JSON's `kind` must agree. Every plant registered before 3.0
+  (Gallo, BluebirdBev) reads as `plant` and runs unchanged.
+- **Removal.** Plants admitted from now on record their tables; `plant remove` drops
+  exactly those. Plants admitted earlier drop the 2.0 tables with their prefix, as before.
+- **Snapshots** are keyed by engine as well as engine version, so the 2.0 (version 4) and
+  3.0 (version 3) engines never resume from each other's state.
+- **CLI.** `plant design validate|preview|build`; `plant sync|status|run|remove` work for
+  either engine and `plant status` reports the engine.
+
 ## Release 2.0.0-rc.3 (November 23, 2026)
 
 Candidate, not a release: rc.2 plus the Timebase Plant Simulator page, file uploads,

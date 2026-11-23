@@ -10,8 +10,9 @@ public static partial class CliApplication
 {
     private const string PlantUsage =
         "Usage: plant compose <storylines-folder> <output-model.json> <SimulationName> <storylineId>...; plant validate <model> [anchorUtc]; plant preview <model> <output.json> [hoursAfterAnchor 1-720, default 24] [anchorUtc]; " +
-        "plant connect-spec <model> <output-folder> [anchorUtc]; plant build <model> [anchorUtc]; plant sync <simulation> [throughUtc]; plant status [simulation]; plant remove <simulation> --confirm; plant run <simulation>; plant gage-check. " +
-        "build, sync, status, remove and run use FLOWSIM_PG_CONNECTION; run also uses the TIMEBASE_* settings. " +
+        "plant connect-spec <model> <output-folder> [anchorUtc]; plant build <model> [anchorUtc]; plant sync <simulation> [throughUtc]; plant status [simulation]; plant remove <simulation> --confirm; plant run <simulation>; plant gage-check; " +
+        "3.0 plant designs: plant design validate <design> [anchorUtc]; plant design preview <design> <output.json> [hoursAfterAnchor 0-720, default 24] [anchorUtc]; plant design build <design> [anchorUtc]. " +
+        "build, design build, sync, status, remove and run use FLOWSIM_PG_CONNECTION; run also uses the TIMEBASE_* settings. sync, status, remove and run work for plants of either engine. " +
         "gage-check uses TIMEBASE_PULSE_URL, TIMEBASE_CLIENT_ID, TIMEBASE_CLIENT_SECRET, TIMEBASE_CA_BUNDLE and FLOWSIM_GAGE_MODEL (default anthropic/claude). " +
         "The anchor is \"now\" unless given (UTC ending in Z): backfill and incident times are relative to it. Preview runs offline and writes nothing else.";
 
@@ -26,6 +27,7 @@ public static partial class CliApplication
         if (action is "build" or "sync" or "status" or "remove" or "run") return RunPlantDatabaseCommand(args, output, stop);
         if (action == "connect-spec") return RunConnectSpec(args, output);
         if (action == "compose") return RunCompose(args, output);
+        if (action == "design") return RunPlantDesignCommand(args, output);
         if (action == "gage-check") return RunGageCheck(args, output, stop);
         bool validate = action == "validate" && args.Length is 3 or 4;
         bool preview = action == "preview" && args.Length is >= 4 and <= 6;
@@ -188,7 +190,7 @@ public static partial class CliApplication
                     var loaded = PlantModelLoader.Load(input.Json!, anchor.Value);
                     if (!loaded.IsValid) { WriteResult(output, loaded.Errors); return 1; }
                     var registration = store.Admit(loaded.Model!, input.Json!);
-                    result = new { registration.Simulation, registration.TablePrefix, registration.AnchorUtc, registration.StartUtc, tables = PlantSchema.TablesFor(loaded.Model!).Count,
+                    result = new { registration.Simulation, registration.TablePrefix, registration.AnchorUtc, registration.StartUtc, registration.Engine, tables = PlantSchema.TablesFor(loaded.Model!).Count,
                         message = "Plant admitted and its tables created. No rows or tags were written; run plant sync or plant run." };
                     break;
                 }
@@ -198,9 +200,10 @@ public static partial class CliApplication
                     var through = args.Length == 4 ? ParseAnchor(args[3]) : DateTimeOffset.UtcNow;
                     if (through is null) { WriteResult(output, [new("cli.usage", "$", "throughUtc must be an ISO 8601 UTC time ending in Z. " + PlantUsage)]); return 2; }
                     if (through > DateTimeOffset.UtcNow) through = DateTimeOffset.UtcNow; // never write the future
-                    var run = PlantEngine.Run(model, through.Value.AddSeconds(1));
+                    if (through <= model.StartUtc) { WriteResult(output, [new("cli.usage", "$", "throughUtc must be after the plant's history start (startUtc in plant status). " + PlantUsage)]); return 2; }
+                    var run = model.Run(through.Value.AddSeconds(1), null, null);
                     int applied = store.ApplyChanges(model, run.Changes, through.Value);
-                    result = new { simulation = model.Simulation, throughUtc = through, applied, appliedSequence = store.Registration(model.Simulation)!.AppliedSequence };
+                    result = new { simulation = model.Simulation, engine = model.Engine, throughUtc = through, applied, appliedSequence = store.Registration(model.Simulation)!.AppliedSequence };
                     break;
                 }
                 case "status":
@@ -239,7 +242,7 @@ public static partial class CliApplication
         var host = new PlantHost(store, model, historian, dataset);
         void Line(object value) { output.WriteLine(JsonSerializer.Serialize(value, JsonOptions)); output.Flush(); }
         host.Notice = (name, message) => Line(new { @event = name, message });
-        Line(new { @event = "plant.started", simulation, dataset, startUtc = model.StartUtc, lookaheadHours = host.LookaheadHours });
+        Line(new { @event = "plant.started", simulation, engine = model.Engine, dataset, startUtc = model.StartUtc, lookaheadHours = host.LookaheadHours });
         // Historian drops points older than the Dataset's purge age. Say so up front
         // instead of letting the oldest backfill disappear without explanation.
         historian.Authenticate(CancellationToken.None).GetAwaiter().GetResult();
@@ -275,21 +278,19 @@ public static partial class CliApplication
 
     private static object Status(PlantStore store, PlantRegistration r) => new
     {
-        r.Simulation, r.TablePrefix, r.AnchorUtc, r.StartUtc, r.AppliedSequence, r.TagCursorUtc,
+        r.Simulation, r.Engine, r.TablePrefix, r.AnchorUtc, r.StartUtc, r.AppliedSequence, r.TagCursorUtc,
         snapshotUtc = store.SnapshotUtc(r.Simulation),
         resentBatches = r.UncertainBatches, // batches interrupted by a crash or power loss and sent again
         sendingInProgress = r.SendingUntilUtc is not null
     };
 
-    private static (PlantModel Model, PlantRegistration Registration) LoadRegistered(PlantStore store, string simulation)
+    private static (IPlantRuntimeModel Model, PlantRegistration Registration) LoadRegistered(PlantStore store, string simulation)
     {
         var registration = store.Registration(simulation)
             ?? throw new RuntimeFailure("plant.not_admitted", "No simulation with this name is registered. Run plant build first.");
-        // The stored model and anchor reproduce exactly the history already written.
-        var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
-        if (!loaded.IsValid)
-            throw new RuntimeFailure("plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator. Use the version that admitted it, or remove and rebuild the simulation.");
-        return (loaded.Model!, registration);
+        // The stored model and anchor reproduce exactly the history already written;
+        // the registry's engine column chooses the 2.0 or 3.0 engine.
+        return (PlantRuntimeModels.Load(registration, "Use the version that admitted it, or remove and rebuild the simulation."), registration);
     }
 
     private static DateTimeOffset? ParseAnchor(string? text)

@@ -44,8 +44,11 @@ its loader and the formula language exist (every formula is compiled when a desi
 loads), and the 3.0 engine runs a whole design: assets, failures and maintenance,
 operations, buffers with starvation and blocking, lots and genealogy, demand and
 orders, rules writing domain rows, tags, quality checks and holds, stories, and a
-preview (see [3.0 engine](#30-engine) at the end of this page). Nothing hosts a
-design yet (Phase 6).
+preview (see [3.0 engine](#30-engine) at the end of this page). Phase 6 runs a
+design in the real runtime beside 2.0 plants: `plant design validate|preview|build`
+in the CLI, and `plant sync|status|run|remove` and the web container's hosting work
+for either engine (see [3.0 runtime](#30-runtime-phase-6)). The page cannot design
+or approve a 3.0 plant yet (Phase 9).
 
 ## Commands
 
@@ -103,6 +106,12 @@ plant remove <simulation> --confirm   drop that simulation's tables and registra
   history stops with `plant.history_mismatch`.
 - **Every table** has its natural key as the primary key, plus `row_version`,
   `modified_utc` (the simulated change time), `is_deleted` and `deleted_utc`.
+- **Engine and recorded tables (3.0):** the registry also holds `engine` (`plant`
+  for the 2.0 engine, `design` for a 3.0 design; every older row reads as `plant`)
+  and `tables_json`, the physical tables created at admission. `plant remove` drops
+  exactly the recorded tables; a plant admitted before 3.0 has none recorded and
+  drops the 2.0 tables with its prefix, as before. See
+  [3.0 runtime](#30-runtime-phase-6) for the upgrade of an existing database.
 
 Integration tests run against a real database when `FLOWSIM_TEST_PG` holds a
 writer connection string. They create and remove their own uniquely named
@@ -1498,7 +1507,7 @@ caller replays from the start. A 30-day steel snapshot is about 4 MB of JSON (mo
 it buffer segments and the slab rows a rule updates); data center about 0.15 MB,
 biologics 0.06 MB.
 
-### For the runtime (Phase 6)
+### For the runtime (engine view; see 3.0 runtime below)
 
 - Tables: `DesignCoreTables.All` plus `design.Tables.Domain` with column types; the
   change log uses the plain table names.
@@ -1516,3 +1525,84 @@ rules' `integral()` and `mean()` over heats and coils read about 600,000 tag sam
 the data hall about 1.5 s and the biologics suite 0.1 s. `DesignEngineCoreTests`,
 `DesignProcessTests`, `DesignRecordsSignalsTests`, `DesignStoryTests` and
 `DesignFixtureTests` cover the behavior above.
+
+## 3.0 runtime (Phase 6)
+
+A 3.0 design runs in the same runtime as a 2.0 plant, side by side in one
+`flow_data_sim` database, each touching only tables with its own prefix.
+
+**Registry.** `flowsim_simulations` has two more columns: `engine text NOT NULL
+DEFAULT 'plant'` (`plant` = 2.0 engine, `design` = 3.0 design engine) and
+`tables_json text` (the physical tables created at admission, a JSON array).
+`flowsim_snapshots` has `engine text NOT NULL DEFAULT 'plant'`, so a snapshot is
+used only by the engine that wrote it (the two engines number their versions
+independently: 2.0 is at 4, 3.0 at 3). New databases get the columns from
+`01_bootstrap.sql`. An existing database gets them on first use: `PlantStore` adds
+them (`ALTER TABLE … ADD COLUMN IF NOT EXISTS`, only when one is missing, under the
+admission lock; a catalog-only change, so running hosts, also older versions, are
+not disturbed). Only the table owner may do that; `01_bootstrap.sql` makes
+`flowsim_writer` the owner. When the role is not the owner, 2.0 plants keep working
+exactly as before and admitting a design fails with `plant.registry_upgrade_needed`,
+whose message carries the SQL for the database owner to run
+(`PlantStore.RegistryUpgradeSql`).
+
+**One runtime interface.** `IPlantRuntimeModel` (`src/IndustrialDataSim.Runtime/IPlantRuntimeModel.cs`)
+gives the store and the host a plant's tables, tags with their sample grids,
+look-ahead, live interval, snapshot version and `Run(end, fromSnapshot, snapshotAt)`.
+`LegacyPlantModel` wraps the 2.0 engine with no behavior change (same tables, one tag
+grid from the plant start, look-ahead = longest warning + 1 h). `DesignRuntimeModel`
+runs a design: core tables then domain tables (key column first, Postgres types
+`text`, `numeric`, `bigint`, `boolean`, `timestamptz`), each tag on its own grid
+(multiples of its `sample` since 0001-01-01 UTC), a look-ahead of 1 h (none is needed
+for correctness: warning and story ramps are known when they start; the hour keeps
+the run's end past the delivery point), and a live interval of its shortest tag
+period kept between 5 and 30 s (a cycle restores the engine from its snapshot, about
+0.25 s for steel). `PlantRuntimeModels.Load` picks the model from the registry's
+`engine`; the stored JSON's `kind` must agree (`plant` or `plant-design`), otherwise
+`plant.engine_mismatch`.
+
+**Store.** `Admit`, `ApplyChanges` and `Remove` use the model's own table list:
+column types come from it, every table and column name is checked to be a plain
+lower-case Postgres name of at most 63 characters (`plant.invalid_identifier`) and
+quoted, and the ownership rules of 2.0 apply unchanged (`plant.prefix_owned`,
+`plant.prefix_in_use`, `plant.already_admitted`, also when the same name comes with
+the other engine). A change naming a table or column the plant did not create stops
+with `plant.change_outside_schema`. Removal checks that every recorded table carries
+the plant's prefix before dropping anything (`plant.registry_damaged`).
+
+**Host.** `PlantHost` drives either model: backfill in 6 h slices, snapshots at the
+last whole hour delivered to both stores, resume after a stop or crash, resend of an
+interrupted batch. A 3.0 batch covers whole sample instants of the union of the tags'
+grids; a 2.0 plant has one grid, so its batches are what they always were. The web
+container's hosting service and `plant run` load plants through
+`PlantRuntimeModels.Load`, so a design registered in `flowsim_web_plants` is hosted
+like any plant. The page itself lists only plants approved from its interviews, so a
+design built with the CLI is hosted but not listed until Phase 9.
+
+**CLI.**
+
+```
+plant design validate <design> [anchorUtc]
+plant design preview <design> <output.json> [hoursAfterAnchor 0-720, default 24] [anchorUtc]
+plant design build <design> [anchorUtc]       admit the design and create its tables
+plant sync|status|run|remove …                 as for 2.0 plants; work for either engine
+```
+
+`validate` and `preview` are offline; `preview` writes the `DesignPreview` report
+(tables, tags with range checks, areas, buffers, KPIs, story moments, issues) and
+prints row counts. `build` follows the same admission rules as `plant build` and
+prints the tables it created.
+
+**Snapshot size (measured, steel).** The 3.0 snapshot keeps the last 74 hours of the
+timeline plus every row of the tables rules update or `lookup()` reads (rules may
+update or read any row by key) and the keys of tables rules insert into (to refuse
+duplicate keys). For steel that is 3.97 MB after 30 days and 5.28 MB after 60 days
+(slabs, a rule-updated table, is most of the growth: 4,770 rows, then 9,543), so it
+grows by about 44 KB a day, roughly 16 MB a year; data center 0.15 then 0.16 MB,
+biologics 0.05 MB both times. Resuming from the 60-day snapshot and running an hour
+takes about 0.25 s. This is linear growth, not a leak, but it is unbounded: a
+steel plant hosted for a year writes a ~20 MB snapshot every hour and parses it every
+cycle. Bounding it needs the engine to know which rows a rule can still reach (for
+example a retention per rule-updated table); that is an engine change left for a
+later phase and tracked as a risk.
+
