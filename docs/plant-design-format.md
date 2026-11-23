@@ -109,9 +109,10 @@ Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-
 
 ## Buffers
 
-`{ id, material, capacity, initial, from, to }`: a store of one material between
-assets. Upstream assets in `from` fill it, downstream assets in `to` draw from it; an
-empty buffer starves its consumers, a full one blocks its producers.
+`{ id, material, capacity, initial, from, to, low?, high? }`: a store of one material
+between assets. Upstream assets in `from` fill it, downstream assets in `to` draw from
+it; an empty buffer starves its consumers, a full one blocks its producers (how the
+engine does it: [plant-simulation.md, Buffers, starvation and blocking](plant-simulation.md#buffers-starvation-and-blocking)).
 
 - `material`: a material id (`design.buffer.unknown_material`).
 - `capacity` 0.001–1e9, `initial` 0–capacity (`design.buffer.initial_over_capacity`).
@@ -121,11 +122,22 @@ empty buffer starves its consumers, a full one blocks its producers.
 - Every asset in `from` must have an operation that produces the buffer's material, and
   every asset in `to` one that consumes it (`design.buffer.material_mismatch`, at the
   asset's position in `from` or `to`).
+- `low` *optional* (default 10% of capacity): a continuous consumer the engine starved
+  restarts when the level is back at `low`; above 0 and at most the capacity. `high`
+  *optional* (default 90% of capacity): a continuous producer the engine blocked
+  restarts when the level is back at `high`; below the capacity
+  (`design.buffer.invalid_mark` for either).
+- The `initial` stock is untracked material (no lot) at the front of the buffer's lot
+  queue, used first.
+- A buffer with no producer runs out and one with no consumer fills up and then blocks
+  its producers for good; model a delivery or shipping step as an operation, or leave
+  the flow's `buffer` out for an unlimited source or sink.
 
 ## Operations
 
-`{ id, asset, mode, runsIn, consumes?, produces?, duration? | rate? | cycle?, phases?, lotPrefix?, recipeFrom? }`:
-what an asset does with material while it is in one of the `runsIn` states.
+`{ id, asset, mode, runsIn, consumes?, produces?, duration? | rate? | cycle?, phases?, lotPrefix?, lotSize?, orders?, recipeFrom? }`:
+what an asset does with material while it is in one of the `runsIn` states (how the
+engine runs it: [plant-simulation.md, Operations](plant-simulation.md#operations)).
 
 - `asset` (`design.operation.unknown_asset`), `mode`: `batch`, `continuous` or
   `discrete` (`design.operation.invalid_mode`), `runsIn`: 1–10 of the asset's state ids
@@ -142,25 +154,54 @@ what an asset does with material while it is in one of the `runsIn` states.
   `design.operation.rate_required`, `design.operation.cycle_required`; a field of another
   mode is `design.operation.field_not_for_mode`):
   - **batch** `duration`: formula for one batch; flow quantities are **per batch**.
-    `phases` *optional* 0–12 `{ id, name, duration }` (batch only).
+    `phases` *optional* 0–12 `{ id, name, duration }` (batch only): they split the
+    batch's duration in proportion to their own durations (the duration is the
+    authority, the phases its shape). Inputs are taken when the batch starts, so
+    `duration` may read `op.consumed("material")`; outputs are evaluated at its end.
   - **continuous** `rate`: formula, rate units **per hour** (for example t/h of
     throughput); each flow quantity is the amount **per rate unit** (a yield ratio such
     as `0.985`).
-  - **discrete** `cycle`: formula for one cycle; flow quantities are **per cycle**.
+  - **discrete** `cycle`: formula for one cycle; flow quantities are **per cycle**
+    (taken at the cycle's start, so `cycle` may read `op.consumed(...)`).
 - `lotPrefix` *optional*: 1–8 upper-case letters, digits or `-` starting with a letter;
-  the operation's outputs become lots `H000123` (`design.operation.invalid_lot_prefix`).
+  the operation's first produced material becomes lots `H000123`, one per batch or
+  cycle (`design.operation.invalid_lot_prefix`). Without a prefix the operation passes
+  its first buffered input's lots through: its output carries their ids in proportion.
+- `lotSize` *optional*, continuous only (`design.operation.field_not_for_mode`; needs a
+  produced flow, `design.operation.lot_size_without_output`): a formula in the first
+  produced material's unit; a new lot starts each time it is reached. Without it a
+  continuous operation makes one lot per run (start to stop); a run that stops closes
+  its lot early.
+- `orders` *optional*: `{ demand, changeover? }`, the operation works the orders of an
+  `orders` generator, earliest due first. `demand` must be an orders generator
+  (`design.operation.unknown_demand`, `design.operation.demand_not_orders`) of a
+  material the operation produces (`design.operation.order_material_not_produced`).
+  `changeover` *optional* `{ on?, state, duration }`: before an order whose `on` field (a
+  key of the generator's `fields`, `design.operation.unknown_changeover_field`; the
+  ordered material when left out) differs from the previous order's, the asset is held
+  in `state` (a state of the asset, `design.operation.unknown_state`, not one of
+  `runsIn`, `design.operation.changeover_state_runs_in`) for `duration`. Not an object:
+  `design.operation.invalid_orders`.
 - `recipeFrom` *optional*: a domain table holding recipes (`design.operation.unknown_table`).
 
 ## Demand
 
 `{ id, kind, table, every, quantity, material?, due?, fields? }`: a generator that writes
-a row to `table` every `every`.
+a row to `table` each time it fires and emits a `demand:<id>` event (how the engine
+runs it: [plant-simulation.md, Demand and orders](plant-simulation.md#demand-and-orders)).
 
 - `kind`: `orders` (customer orders; `material` required, `design.demand.material_required`),
   `dispatch` (utility dispatch calls), `profile` (a load curve such as IT load),
   `calendar` (scheduled entries) (`design.demand.invalid_kind`).
 - `table`: a domain or core table (`design.demand.unknown_table`).
-- `every`: `1m`–`30d` (`design.demand.invalid_every`).
+- `every`: `1m`–`30d` (`design.demand.invalid_every`). Orders arrive at random, on
+  average once per `every`; the other kinds fire at the plant start and every `every`
+  after it.
+- A `dispatch` or `profile` row is a target or a load level: an operation's `rate` or a
+  signal follows it with `latest("table", "column", default)`. Orders feed operations
+  that name the generator under `orders`.
+- The row's key is its key column's value from `fields` (usually `id("CO")`); without
+  it the engine allocates `DM-000001`. Columns not in `fields` are null.
 - `material` *optional* (`design.demand.unknown_material`); `quantity` and `due` are formulas.
 - `fields` *optional*: up to 40 column-to-formula entries; every key must be a column of
   `table` (`design.demand.unknown_column`).
@@ -238,8 +279,8 @@ display names only (`design.table.unknown_core_table`).
 | `skills` | `skill_id`, `name` |
 | `person_skills` | `person_skill_id`, `person_id`, `skill_id` |
 | `materials` | `material_id`, `name`, `unit` |
-| `lots` | `lot_id`, `material_id`, `operation_id`, `asset_id`, `quantity`, `unit`, `created_utc`, `completed_utc`, `status` |
-| `lot_genealogy` | `genealogy_id`, `parent_lot_id`, `child_lot_id`, `quantity`, `linked_utc` (filled from Phase 4) |
+| `lots` | `lot_id`, `material_id`, `operation_id`, `asset_id`, `quantity`, `unit`, `created_utc`, `completed_utc`, `status` (inserted when the lot is complete) |
+| `lot_genealogy` | `genealogy_id`, `parent_lot_id`, `child_lot_id`, `quantity`, `linked_utc`: one row per lot a lot consumed (first in, first out per buffer), with the quantity used |
 
 Column types and descriptions: `DesignCoreTables.cs`. The engine adds the **standard
 columns** to every core and domain table: `row_version` (watermark set by trigger),
@@ -471,7 +512,7 @@ exponent when the symbol is not itself a unit (`cm3`).
 | `self.<attribute>`, `self.attr("name")` | an attribute of the asset (a plain number or text) |
 | `asset("CC1").state`, `.category`, `.id`, `.attr("strands")` | another asset |
 | `signal("Melt.EAF1.TapTempC")` | the tag's value at the same instant, in its unit; signals may not read each other in a cycle (`design.formula.cycle`); `previous(signal("tag"), initial)` reads the last published sample and breaks a cycle |
-| `buffer("ladle_queue").level`, `.free`, `.capacity`, `.fraction` | level, free space and capacity in the material's unit; fraction full (0 to 1) |
+| `buffer("ladle_queue").level`, `.free`, `.capacity`, `.fraction`, `.nextLot` | level, free space and capacity in the material's unit; fraction full (0 to 1); the quantity of the oldest lot in it (the next out; the level when it holds untracked material) |
 | `op.active`, `op.done` | an operation is running; the last batch or cycle has finished and no new one has started |
 | `op.elapsed`, `op.progress` | time since the batch, run or cycle started; 0 to 1 through it |
 | `op.phase`, `op.phaseElapsed`, `op.phaseProgress` | the current phase id (empty when none), time in it, 0 to 1 through it |
@@ -486,16 +527,16 @@ exponent when the symbol is not itself a unit (`cm3`).
 | `row.<column>` | in a rule, the row being written, before the rule changes it. An update rule whose key reads `row` applies to every row for which `when` holds |
 | `event.<field>` | the triggering event (below) |
 | `lookup("table", key, "column", default?)` | a column of the row with this key; without a default, no row is a run-time error |
-| `latest("table", "column", default?)` | a column of the most recently inserted row; without a default, an empty table is a run-time error |
+| `latest("table", "column", default?)` | a column of the most recently inserted row (as it is now, updates included); without a default, an empty table is a run-time error. The engine keeps the latest row of every table it writes (core tables and demand rows; rule rows from Phase 5) |
 
 Event fields (every event also has `event.time`):
 
 | Event | Fields |
 |---|---|
-| `operation.started`, `operation.finished` | `asset`, `operation`, `lot`, `inputLot`, `duration`, `consumed("material")`, `produced("material")`, `phaseTime("phase")` |
+| `operation.started`, `operation.finished` | `asset`, `operation`, `lot`, `inputLot`, `duration`, `consumed("material")`, `produced("material")`, `phaseTime("phase")`, `order` |
 | `asset.state` | `asset`, `state`, `category`, `previousState`, `previousDuration` |
 | `failure.detected`, `failure.repaired` | `failure`, `asset`, `downtime`, `workOrder`, `downtimeDuration` |
-| `lot.created` | `lot`, `parentLot`, `material`, `asset`, `operation`, `quantity` (material's unit), `sequence` (integer), `duration` |
+| `lot.created` | `lot`, `parentLot` (the parent that gave the most), `material`, `asset`, `operation`, `quantity` (material's unit), `sequence` (integer), `duration`, `order` |
 | `demand` | `demand`, `sequence`, `quantity`, `due` (when the demand has one) |
 | `quality.result` | `check`, `lot`, `asset`, `passed`, `result("parameter")` (parameter's unit) |
 | `story` | `story`, `event` |
@@ -546,8 +587,10 @@ All functions are deterministic. Arguments marked "text" must be written in quot
   formula, the context's instance and the time bucket the engine supplies (for a
   signal, its sample time). The identity is built from ids where the owner has one
   (`signal:<tag>`, `asset:<id>.transitions[n].when` and `.after`, `failure:<id>.mttr`,
-  `failure:<id>.symptoms[n].change`, `preventive:<id>.duration`), otherwise the JSON
-  path, so adding an asset or failure mode before another does not change its draws.
+  `failure:<id>.symptoms[n].change`, `preventive:<id>.duration`,
+  `operation:<id>.duration`, `.rate`, `.cycle`, `.lotSize`, `.phases.<phase>.duration`,
+  `.consumes[n].quantity`, `.produces[n].quantity`, `.orders.changeover.duration`,
+  `demand:<id>.quantity`, `.due`, `.fields.<column>`), otherwise the JSON path, so adding an asset or failure mode before another does not change its draws.
   The engine draws a transition's delay with the asset's own state-change count as
   instance, and a repair's time with the failure mode and the repair's number. The
   same design, seed and anchor give the same values on every run.
@@ -651,10 +694,12 @@ no_running_state, no_down_state, unknown_initial_state, unknown_state, self_tran
 transition_trigger_required, unknown_parent, parent_cycle, invalid_attribute,
 invalid_check_every);
 `design.buffer.*` (unknown_material, initial_over_capacity, unknown_asset, unconnected,
-material_mismatch); `design.operation.*` (unknown_asset, invalid_mode, unknown_state,
+material_mismatch, invalid_mark); `design.operation.*` (unknown_asset, invalid_mode, unknown_state,
 unknown_material, unknown_buffer, buffer_material_mismatch, buffer_not_connected,
 no_material_flow, duration_required, rate_required, cycle_required, field_not_for_mode,
-invalid_lot_prefix, unknown_table); `design.demand.*` (invalid_kind, unknown_table,
+invalid_lot_prefix, unknown_table, lot_size_without_output, invalid_orders,
+changeover_state_runs_in, unknown_demand, demand_not_orders,
+order_material_not_produced, unknown_changeover_field); `design.demand.*` (invalid_kind, unknown_table,
 invalid_every, unknown_material, material_required, unknown_column); `design.people.*`
 (required, shift_coverage); `design.person.*` (unknown_role, unknown_shift,
 unknown_skill); `design.maintenance.*` (unknown_asset, unknown_skill, unstaffed_skill,
@@ -668,28 +713,40 @@ unknown_column); `design.event.*` (invalid_pattern, unknown_target); `design.sig
 invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table);
 `design.story.*` (invalid_time, event_outside_window, invalid_kind, unknown_target,
 invalid_parameter); `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
-unknown_reference, type, unit, cycle, budget; runtime at run time).
+unknown_reference, type, unit, cycle, budget; runtime at run time). Run-time engine
+issues (in `DesignRun.Issues`, never thrown): `design.formula.runtime`,
+`design.engine.planted_failure_skipped`, `design.engine.resume_loop`.
 
 ## The steel example
 
 `examples/designs/steel-melt-cast-roll.json` is **SteelWorks**, a scrap-based mini-mill
 ("Corpus Christi Works"), 30 days of history:
 
-- **Melt Shop** (batch): `EAF1`, a 150 t electric arc furnace, tap-to-tap about 55
-  minutes in five phases (charge, bore-in, meltdown, refining, tap), tapping at
-  1600–1650 °C, about 98 MW during meltdown; `LF1`, a ladle furnace (about 40 minutes
-  per heat). Heats are lots `H…`.
-- **Slab Caster** (continuous): `CC1`, a two-strand 150 mm slab caster at 1.0–1.6
-  m/min, with its tundish `TUN1` as a child asset (sequence of about 14 hours, then a
-  tundish change). Slabs are lots `S…`.
+- **Melt Shop** (batch): `EAF1`, a 150 t electric arc furnace charging about 165 t of
+  scrap per heat (about 91% metallic yield), tap-to-tap about 55 minutes in five
+  phases (charge, bore-in, meltdown, refining, tap), tapping at 1600–1650 °C, about
+  98 MW during meltdown: about 24-25 heats a day. `LF1`, a ladle furnace, treats each
+  heat (`buffer("tap_ladles").nextLot`, about 40 minutes, 99.5% yield). Heats are
+  lots `H…`.
+- **Slab Caster** (continuous): `CC1`, a two-strand 150 x 1250 mm slab caster whose
+  speed (0.75–1.4 m/min) follows the ladle queue, so its throughput matches the melt
+  shop's on average (about 150-165 t/h) and the queue absorbs the heat-by-heat
+  steps; 97.5% yield; slabs of 20-25 t are lots `S…`. Its tundish `TUN1` is a child
+  asset (sequence of about 14 hours, then a tundish change).
 - **Hot Strip Mill** (continuous): walking-beam reheat furnace `RHF1` (soak zone about
-  1265 °C), roughing mill `RM1`, six-stand finishing mill `FM1` (finishing about
-  870 °C, exit gauge 2.0–9.5 mm), downcoiler `DC1` (coiling about 620 °C, coils of
-  18–28 t, lots `C…`).
-- **Cascade**: buffers `scrap_bay → EAF1 → tap_ladles → LF1 → ladle_queue → CC1 →
-  slab_yard → RHF1 → furnace_discharge → RM1 → transfer_table → FM1 → runout_table →
-  DC1 → coil_yard`. An EAF outage empties the ladle queue, the caster waits then turns
-  around, the slab yard runs down and the hot mill starves.
+  1265 °C; its charging pace follows the slab yard), roughing mill `RM1`, six-stand
+  finishing mill `FM1` (finishing about 870 °C, exit gauge 2.0–9.5 mm, a work-roll
+  change about every 4 rolling hours), downcoiler `DC1` (coiling about 620 °C, coils of
+  20–26 t, lots `C…`, working `customer_orders` earliest due first). Each stage paces
+  itself from its input buffer; mill yield about 97.7%. About 3,500 t of coil a day.
+- **Cascade**: `EAF1 → tap_ladles → LF1 → ladle_queue → CC1 → slab_yard → RHF1 →
+  furnace_discharge → RM1 → transfer_table → FM1 → runout_table → DC1`; scrap and
+  oxygen come from unlimited sources and coils go to an unlimited coil yard. Flows
+  balance in normal running, so the cascade comes only from outages: a long EAF outage
+  empties the ladle queue in about 2.5 hours and the caster starves (then turns
+  around after 20 minutes), the slab yard (about 1,300 t) runs dry about 12 hours in
+  and the reheat furnace, roughing mill and finishing mill starve in turn; recovery
+  runs in the same order. Wide hot-mill outages fill the slab yard instead.
 - **Domain tables**: `heats`, `heat_chemistry`, `slabs`, `coils`, `rolling_schedule`,
   `customer_orders`, `quality_holds`, filled by seven rules (for example
   `operation.finished:eaf_heat` inserts a heat with tap weight, tap temperature,

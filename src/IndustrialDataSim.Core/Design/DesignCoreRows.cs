@@ -5,8 +5,8 @@ namespace IndustrialDataSim.Core.Design;
 // person_skills. Table names in the change log are the core names; the physical name
 // adds the plant's prefix when the rows are stored (Phase 6). The other core tables
 // are written as things happen: asset_states (DesignAssets.cs), downtime_events,
-// work_orders and work_order_status (DesignMaintenance.cs); lots and lot_genealogy
-// come with operations in Phase 4.
+// work_orders and work_order_status (DesignMaintenance.cs), lots and lot_genealogy
+// (DesignLots.cs).
 internal sealed partial class DesignSimulation
 {
     private void WriteReferenceRows()

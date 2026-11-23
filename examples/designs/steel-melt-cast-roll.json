@@ -33,7 +33,6 @@
       "id": "EAF1", "area": "melt", "name": "Electric Arc Furnace 1", "type": "electric_arc_furnace",
       "attributes": { "tapWeightT": 150, "transformerMVA": 120, "tapToTapMin": 55 },
       "states": [
-        { "id": "idle", "category": "idle" },
         { "id": "melting", "category": "running" },
         { "id": "blocked", "category": "blocked" },
         { "id": "down", "category": "down" },
@@ -41,13 +40,9 @@
       ],
       "initialState": "melting",
       "transitions": [
-        { "from": "idle", "to": "melting", "when": "buffer('tap_ladles').free >= 150" },
-        { "from": "melting", "to": "blocked", "when": "buffer('tap_ladles').free < 150 and op.done" },
-        { "from": "blocked", "to": "melting", "when": "buffer('tap_ladles').free >= 150" },
         { "from": "melting", "to": "down", "when": "failure.active", "priority": 10 },
-        { "from": "idle", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "down", "to": "repair", "when": "workOrder.started" },
-        { "from": "repair", "to": "idle", "when": "workOrder.completed" }
+        { "from": "repair", "to": "melting", "when": "workOrder.completed" }
       ]
     },
     {
@@ -56,16 +51,15 @@
       "states": [
         { "id": "waiting", "category": "starved" },
         { "id": "treating", "category": "running" },
+        { "id": "holding", "category": "blocked" },
         { "id": "down", "category": "down" },
         { "id": "repair", "category": "maintenance" }
       ],
       "initialState": "treating",
       "transitions": [
-        { "from": "waiting", "to": "treating", "when": "buffer('tap_ladles').level >= 150 and buffer('ladle_queue').free >= 150" },
-        { "from": "treating", "to": "waiting", "when": "op.done and (buffer('tap_ladles').level < 150 or buffer('ladle_queue').free < 150)" },
         { "from": "treating", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "down", "to": "repair", "when": "workOrder.started" },
-        { "from": "repair", "to": "waiting", "when": "workOrder.completed" }
+        { "from": "repair", "to": "treating", "when": "workOrder.completed" }
       ]
     },
     {
@@ -80,9 +74,7 @@
       ],
       "initialState": "casting",
       "transitions": [
-        { "from": "casting", "to": "waiting_ladle", "when": "buffer('ladle_queue').level < 1" },
-        { "from": "waiting_ladle", "to": "turnaround", "after": "20m", "priority": 1 },
-        { "from": "waiting_ladle", "to": "casting", "when": "buffer('ladle_queue').level >= 150", "priority": 2 },
+        { "from": "waiting_ladle", "to": "turnaround", "after": "20m" },
         { "from": "turnaround", "to": "casting", "when": "buffer('ladle_queue').level >= 150", "after": "normal(75m, 10m)" },
         { "from": "casting", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "down", "to": "repair", "when": "workOrder.started" },
@@ -110,17 +102,13 @@
       "attributes": { "capacityTph": 220, "zones": 6 },
       "states": [
         { "id": "heating", "category": "running" },
-        { "id": "soaking", "category": "idle" },
+        { "id": "soaking", "category": "blocked" },
         { "id": "starved", "category": "starved" },
         { "id": "down", "category": "down" },
         { "id": "repair", "category": "maintenance" }
       ],
       "initialState": "heating",
       "transitions": [
-        { "from": "heating", "to": "starved", "when": "buffer('slab_yard').level < 25" },
-        { "from": "starved", "to": "heating", "when": "buffer('slab_yard').level >= 100" },
-        { "from": "heating", "to": "soaking", "when": "buffer('furnace_discharge').free < 25" },
-        { "from": "soaking", "to": "heating", "when": "buffer('furnace_discharge').free >= 25" },
         { "from": "heating", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "down", "to": "repair", "when": "workOrder.started" },
         { "from": "repair", "to": "heating", "when": "workOrder.completed" }
@@ -131,13 +119,12 @@
       "states": [
         { "id": "rolling", "category": "running" },
         { "id": "starved", "category": "starved" },
+        { "id": "waiting_mill", "category": "blocked" },
         { "id": "down", "category": "down" },
         { "id": "repair", "category": "maintenance" }
       ],
       "initialState": "rolling",
       "transitions": [
-        { "from": "rolling", "to": "starved", "when": "buffer('furnace_discharge').level < 1" },
-        { "from": "starved", "to": "rolling", "when": "buffer('furnace_discharge').level >= 25" },
         { "from": "rolling", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "down", "to": "repair", "when": "workOrder.started" },
         { "from": "repair", "to": "rolling", "when": "workOrder.completed" }
@@ -149,14 +136,13 @@
       "states": [
         { "id": "rolling", "category": "running" },
         { "id": "starved", "category": "starved" },
+        { "id": "waiting_coiler", "category": "blocked" },
         { "id": "roll_change", "category": "setup" },
         { "id": "down", "category": "down" },
         { "id": "repair", "category": "maintenance" }
       ],
       "initialState": "rolling",
       "transitions": [
-        { "from": "rolling", "to": "starved", "when": "buffer('transfer_table').level < 1" },
-        { "from": "starved", "to": "rolling", "when": "buffer('transfer_table').level >= 25" },
         { "from": "rolling", "to": "roll_change", "after": "normal(4h, 20m)" },
         { "from": "roll_change", "to": "rolling", "after": "normal(25m, 4m)" },
         { "from": "rolling", "to": "down", "when": "failure.active", "priority": 10 },
@@ -168,35 +154,31 @@
       "id": "DC1", "area": "roll", "name": "Downcoiler 1", "type": "downcoiler",
       "states": [
         { "id": "coiling", "category": "running" },
-        { "id": "idle", "category": "idle" },
+        { "id": "waiting_strip", "category": "starved" },
         { "id": "down", "category": "down" },
         { "id": "repair", "category": "maintenance" }
       ],
       "initialState": "coiling",
       "transitions": [
-        { "from": "coiling", "to": "idle", "when": "buffer('runout_table').level < 1" },
-        { "from": "idle", "to": "coiling", "when": "buffer('runout_table').level >= 20" },
         { "from": "coiling", "to": "down", "when": "failure.active", "priority": 10 },
         { "from": "down", "to": "repair", "when": "workOrder.started" },
-        { "from": "repair", "to": "idle", "when": "workOrder.completed" }
+        { "from": "repair", "to": "coiling", "when": "workOrder.completed" }
       ]
     }
   ],
   "buffers": [
-    { "id": "scrap_bay", "material": "scrap", "capacity": 40000, "initial": 22000, "from": [], "to": ["EAF1"] },
     { "id": "tap_ladles", "material": "liquid_steel", "capacity": 300, "initial": 0, "from": ["EAF1"], "to": ["LF1"] },
-    { "id": "ladle_queue", "material": "liquid_steel", "capacity": 450, "initial": 150, "from": ["LF1"], "to": ["CC1"] },
-    { "id": "slab_yard", "material": "slab", "capacity": 12000, "initial": 3500, "from": ["CC1"], "to": ["RHF1"] },
-    { "id": "furnace_discharge", "material": "heated_slab", "capacity": 75, "initial": 25, "from": ["RHF1"], "to": ["RM1"] },
-    { "id": "transfer_table", "material": "transfer_bar", "capacity": 50, "initial": 25, "from": ["RM1"], "to": ["FM1"] },
-    { "id": "runout_table", "material": "strip", "capacity": 50, "initial": 0, "from": ["FM1"], "to": ["DC1"] },
-    { "id": "coil_yard", "material": "coil", "capacity": 25000, "initial": 6000, "from": ["DC1"], "to": [] }
+    { "id": "ladle_queue", "material": "liquid_steel", "capacity": 450, "initial": 200, "from": ["LF1"], "to": ["CC1"] },
+    { "id": "slab_yard", "material": "slab", "capacity": 6000, "initial": 1600, "low": 300, "from": ["CC1"], "to": ["RHF1"] },
+    { "id": "furnace_discharge", "material": "heated_slab", "capacity": 75, "initial": 20, "from": ["RHF1"], "to": ["RM1"] },
+    { "id": "transfer_table", "material": "transfer_bar", "capacity": 50, "initial": 12, "from": ["RM1"], "to": ["FM1"] },
+    { "id": "runout_table", "material": "strip", "capacity": 60, "initial": 25, "from": ["FM1"], "to": ["DC1"] }
   ],
   "operations": [
     {
       "id": "eaf_heat", "asset": "EAF1", "mode": "batch", "runsIn": ["melting"],
       "consumes": [
-        { "material": "scrap", "buffer": "scrap_bay", "quantity": "uniform(163, 168)" },
+        { "material": "scrap", "quantity": "uniform(163, 168)" },
         { "material": "oxygen", "quantity": "normal(5400, 300)" }
       ],
       "produces": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "normal(150, 2)" } ],
@@ -212,7 +194,7 @@
     },
     {
       "id": "lf_treat", "asset": "LF1", "mode": "batch", "runsIn": ["treating"],
-      "consumes": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "min(buffer('tap_ladles').level, 152)" } ],
+      "consumes": [ { "material": "liquid_steel", "buffer": "tap_ladles", "quantity": "buffer('tap_ladles').nextLot" } ],
       "produces": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": "op.consumed('liquid_steel') * 0.995" } ],
       "duration": "normal(40m, 5m)",
       "phases": [
@@ -225,40 +207,42 @@
     {
       "id": "cc_cast", "asset": "CC1", "mode": "continuous", "runsIn": ["casting"],
       "consumes": [ { "material": "liquid_steel", "buffer": "ladle_queue", "quantity": 1 } ],
-      "produces": [ { "material": "slab", "buffer": "slab_yard", "quantity": 0.985 } ],
-      "rate": "self.strands * signal('Cast.CC1.CastSpeedMpm') * 150 [mm] * latest('rolling_schedule', 'width_mm', 1250) * 7.6 [t/m3]",
-      "lotPrefix": "S"
+      "produces": [ { "material": "slab", "buffer": "slab_yard", "quantity": 0.975 } ],
+      "rate": "self.strands * clamp(0.65 + 0.6 * buffer('ladle_queue').fraction, 0.75, 1.4) * 1 [m/min] * 0.15 [m] * 1.25 [m] * 7.6 [t/m3]",
+      "lotPrefix": "S",
+      "lotSize": "uniform(20, 25)"
     },
     {
       "id": "rhf_heat", "asset": "RHF1", "mode": "continuous", "runsIn": ["heating"],
       "consumes": [ { "material": "slab", "buffer": "slab_yard", "quantity": 1 } ],
       "produces": [ { "material": "heated_slab", "buffer": "furnace_discharge", "quantity": 0.99 } ],
-      "rate": "normal(205, 10)"
+      "rate": "clamp(30 + 600 * buffer('slab_yard').fraction, 130, 230)"
     },
     {
       "id": "rm_rough", "asset": "RM1", "mode": "continuous", "runsIn": ["rolling"],
       "consumes": [ { "material": "heated_slab", "buffer": "furnace_discharge", "quantity": 1 } ],
       "produces": [ { "material": "transfer_bar", "buffer": "transfer_table", "quantity": 0.997 } ],
-      "rate": "normal(240, 8)"
+      "rate": "clamp(40 + 400 * buffer('furnace_discharge').fraction, 60, 300)"
     },
     {
       "id": "fm_finish", "asset": "FM1", "mode": "continuous", "runsIn": ["rolling"],
       "consumes": [ { "material": "transfer_bar", "buffer": "transfer_table", "quantity": 1 } ],
       "produces": [ { "material": "strip", "buffer": "runout_table", "quantity": 0.99 } ],
-      "rate": "normal(240, 8)"
+      "rate": "clamp(40 + 450 * buffer('transfer_table').fraction, 60, 300)"
     },
     {
       "id": "dc_coil", "asset": "DC1", "mode": "discrete", "runsIn": ["coiling"],
-      "consumes": [ { "material": "strip", "buffer": "runout_table", "quantity": "uniform(18, 28)" } ],
-      "produces": [ { "material": "coil", "buffer": "coil_yard", "quantity": "op.consumed('strip')" } ],
-      "cycle": "normal(5m30s, 30s)",
-      "lotPrefix": "C"
+      "consumes": [ { "material": "strip", "buffer": "runout_table", "quantity": "uniform(20, 26)" } ],
+      "produces": [ { "material": "coil", "quantity": "op.consumed('strip')" } ],
+      "cycle": "op.consumed('strip') / clamp(60 [t/h] + 600 [t/h] * buffer('runout_table').fraction, 100 [t/h], 400 [t/h])",
+      "lotPrefix": "C",
+      "orders": { "demand": "customer_orders" }
     }
   ],
   "demand": [
     {
-      "id": "customer_orders", "kind": "orders", "table": "customer_orders", "every": "3h",
-      "quantity": "round(uniform(200, 1200), -1)", "material": "coil", "due": "uniform(7d, 28d)",
+      "id": "customer_orders", "kind": "orders", "table": "customer_orders", "every": "4h30m",
+      "quantity": "round(uniform(200, 1000), -1)", "material": "coil", "due": "uniform(7d, 28d)",
       "fields": {
         "customer": "choice('Gulf Coast Fabricators', 'Lone Star Pipe & Tube', 'Coastal Auto Stampings', 'Brazos Service Center', 'Permian Tank Works')",
         "grade": "choice('ASTM A36', 'SAE 1010', 'HSLA Gr50', 'API 5L X52')",
@@ -543,7 +527,7 @@
       "formula": "op.phase == 'trim' ? 35 : self.category == 'running' ? 12 : 0", "noise": { "kind": "uniform", "amount": 2 }, "range": [0, 60] },
     { "tag": "Cast.CC1.State", "asset": "CC1", "name": "CC1 state", "type": "text", "sample": "1m", "formula": "self.state" },
     { "tag": "Cast.CC1.CastSpeedMpm", "asset": "CC1", "name": "CC1 casting speed", "unit": "m/min", "type": "number", "sample": "10s",
-      "formula": "self.category == 'running' ? clamp(1.05 + 0.4 * buffer('ladle_queue').fraction, 1.0, 1.6) : 0", "noise": { "kind": "gaussian", "amount": 0.01 }, "range": [0, 1.8] },
+      "formula": "self.category == 'running' ? clamp(0.65 + 0.6 * buffer('ladle_queue').fraction, 0.75, 1.4) : 0", "noise": { "kind": "gaussian", "amount": 0.01 }, "range": [0, 1.8] },
     { "tag": "Cast.CC1.MoldLevelMm", "asset": "CC1", "name": "CC1 mold level", "unit": "mm", "type": "number", "sample": "1s",
       "formula": "self.category == 'running' ? 90 : 0", "noise": { "kind": "gaussian", "amount": 1.2 }, "range": [0, 130] },
     { "tag": "Cast.CC1.MoldWaterDeltaC", "asset": "CC1", "name": "CC1 mold cooling water temperature rise", "unit": "degC", "type": "number", "sample": "10s",

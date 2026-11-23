@@ -5,8 +5,9 @@ namespace IndustrialDataSim.Core.Design;
 /// <summary>
 /// What a pending event of the 3.0 engine does. Events are plain data (no closures),
 /// so the whole queue can be saved in a snapshot and resumed exactly.
-/// Phases 4-5 add their kinds here (operation phases, buffer changes, demand, rule
-/// timers, quality results, story moments) with a priority from <see cref="DesignEventOrder"/>.
+/// Phase 4 added operations, buffers, changeovers, demand and planted failures; Phase 5
+/// adds its kinds here (rule timers, quality results, story moments) with a priority
+/// from <see cref="DesignEventOrder"/>.
 /// </summary>
 internal enum DesignEventKind
 {
@@ -26,12 +27,24 @@ internal enum DesignEventKind
     ShiftStart,
     /// <summary>A preventive plan is due (Target = plan id).</summary>
     PreventiveDue,
-    /// <summary>The periodic check of an asset's <c>when</c> conditions (Asset); it queues the next one.</summary>
+    /// <summary>The periodic check of an asset's <c>when</c> conditions and continuous rates (Asset); it queues the next one.</summary>
     Timer,
+    /// <summary>A batch or cycle has had its full processing time (Target = operation id, Version = operation version).</summary>
+    OperationEnd,
+    /// <summary>A continuous operation reaches its lot size or completes its order (Target = operation id, Version = boundary version).</summary>
+    OperationBoundary,
+    /// <summary>A buffer may have emptied, filled or reached a waiting asset's restart level (Target = buffer id).</summary>
+    BufferWatch,
+    /// <summary>A changeover's setup time is over (Target = operation id, Version = changeover version).</summary>
+    ChangeoverDone,
+    /// <summary>A demand generator fires (Target = demand id; calendar event).</summary>
+    DemandDue,
+    /// <summary>A failure planted by the caller happens (Asset, Target = failure id, Minutes = repair override or 0).</summary>
+    PlantedFailure,
 }
 
 /// <summary>A pending event as data. Which fields are used depends on <see cref="Kind"/>.</summary>
-internal sealed record DesignEvent(DesignEventKind Kind, string? Asset = null, string? Target = null, int Index = 0, int Version = 0);
+internal sealed record DesignEvent(DesignEventKind Kind, string? Asset = null, string? Target = null, int Index = 0, int Version = 0, double Minutes = 0);
 
 /// <summary>
 /// Same-instant order of the 3.0 engine: work completions first, then failures (and
@@ -46,16 +59,22 @@ internal static class DesignEventOrder
 {
     public const int Completion = 0, Failure = 1, Transition = 2, Plan = 3, Assignment = 4;
 
-    /// <summary>Calendar groups, ordered: shift starts, then preventive plans.</summary>
-    public const int ShiftGroup = 0, PreventiveGroup = 1;
+    /// <summary>Calendar groups, ordered: shift starts, then preventive plans, then demand generators.</summary>
+    public const int ShiftGroup = 0, PreventiveGroup = 1, DemandGroup = 2;
 
-    /// <summary>The priority each kind runs at.</summary>
+    /// <summary>
+    /// The priority each kind runs at. A batch ending or a continuous lot boundary is a
+    /// completion (a heat finishing at the instant its furnace fails is still tapped);
+    /// buffer watches and changeovers move assets between states like transitions;
+    /// demand arrivals are planned work.
+    /// </summary>
     public static int PriorityOf(DesignEventKind kind) => kind switch
     {
-        DesignEventKind.WorkOrderComplete => Completion,
-        DesignEventKind.FailureDue or DesignEventKind.FailureDetected => Failure,
-        DesignEventKind.Transition or DesignEventKind.Timer or DesignEventKind.WorkOrderStart => Transition,
-        DesignEventKind.PreventiveDue => Plan,
+        DesignEventKind.WorkOrderComplete or DesignEventKind.OperationEnd or DesignEventKind.OperationBoundary => Completion,
+        DesignEventKind.FailureDue or DesignEventKind.FailureDetected or DesignEventKind.PlantedFailure => Failure,
+        DesignEventKind.Transition or DesignEventKind.Timer or DesignEventKind.WorkOrderStart
+            or DesignEventKind.BufferWatch or DesignEventKind.ChangeoverDone => Transition,
+        DesignEventKind.PreventiveDue or DesignEventKind.DemandDue => Plan,
         _ => Assignment // WorkOrderAssign, ShiftStart
     };
 }

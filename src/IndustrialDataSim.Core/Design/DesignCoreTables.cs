@@ -64,7 +64,7 @@ public static class DesignCoreTables
             Text("asset_id", "Asset that made the lot"), Number("quantity", "Quantity in the material's unit"), Text("unit", "Unit id"),
             Time("created_utc", "When the lot started"), Time("completed_utc", "When the lot finished, or null"),
             Text("status", "in_process, complete, on_hold, released or consumed")]),
-        new("lot_genealogy", "Which lots were consumed to make which lot (filled from Phase 4)", [
+        new("lot_genealogy", "Which lots were consumed to make which lot", [
             Text("genealogy_id", "parent lot id + \">\" + child lot id"), Text("parent_lot_id", "The consumed lot"),
             Text("child_lot_id", "The lot made from it"), Number("quantity", "Quantity of the parent used, in its unit"),
             Time("linked_utc", "When the parent was consumed")])

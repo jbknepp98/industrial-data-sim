@@ -26,14 +26,19 @@ internal sealed partial class DesignSimulation
         asset.StateRowId = ids.Next("AS");
         InsertStateRow(asset);
         OnStateEntered(asset);
-        if (asset.Definition.Transitions.Any(t => t.When is not null))
+        // A continuous operation's rate is re-evaluated at the same checks, so an asset with one is checked even without when conditions.
+        if (asset.Definition.Transitions.Any(t => t.When is not null) || asset.Operations.Any(o => o.IsContinuous))
             At(now + asset.Definition.CheckEvery, new DesignEvent(DesignEventKind.Timer, Asset: asset.Definition.Id));
+        UpdateHold(asset, asset.State);
+        foreach (var operation in asset.Operations)
+            if (operation.Definition.RunsIn.Contains(asset.State.Id)) StartOperation(operation);
     }
 
-    /// <summary>The periodic condition check; queues the next one.</summary>
+    /// <summary>The periodic check: conditions first (a transition may stop or start operations), then continuous rates; queues the next check.</summary>
     private void Check(AssetRuntime asset)
     {
         EvaluateTransitions(asset, "transition");
+        foreach (var operation in asset.Operations) ReevaluateRate(operation);
         At(now + asset.Definition.CheckEvery, new DesignEvent(DesignEventKind.Timer, Asset: asset.Definition.Id));
     }
 
@@ -74,7 +79,9 @@ internal sealed partial class DesignSimulation
     /// <summary>
     /// Moves the asset into a state: closes the current asset_states row and segment,
     /// pauses or restarts its failure clocks, opens the new row, draws the new state's
-    /// after delays and records the asset.state occurrence. A move to the current state does nothing.
+    /// after delays and records the asset.state occurrence; then its waiting status follows
+    /// the new state and its operations stop, pause, start or resume (DesignOperations.cs).
+    /// A move to the current state does nothing.
     /// </summary>
     private void SetState(AssetRuntime asset, string state, string reason)
     {
@@ -104,6 +111,8 @@ internal sealed partial class DesignSimulation
             ["asset"] = asset.Definition.Id, ["state"] = next.Id, ["category"] = CategoryText(next.Category),
             ["previousState"] = previous.Id, ["previousDuration"] = previousDuration
         });
+        UpdateHold(asset, previous);
+        OperationsAfterStateChange(asset, previous);
     }
 
     /// <summary>Starts the failure clocks of a running state, draws its after delays and opens warning segments.</summary>

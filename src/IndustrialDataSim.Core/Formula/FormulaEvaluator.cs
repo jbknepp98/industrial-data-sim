@@ -84,6 +84,12 @@ public interface IFormulaContext
     FormulaValue? PreviousSignal(string tag);
     /// <summary>A buffer's level in its material's unit.</summary>
     double BufferLevel(string buffer);
+    /// <summary>
+    /// The quantity of the oldest lot in the buffer (the next one out, first in first
+    /// out); the level when the buffer's material carries no lots. Engines without lots
+    /// keep this default.
+    /// </summary>
+    double BufferNextLot(string buffer) => BufferLevel(buffer);
     /// <summary>The asset's current operation.</summary>
     FormulaOperationStatus Operation(string asset);
     /// <summary>The asset's failure state; <paramref name="failure"/> selects one failure's warning (a symptom), null the highest.</summary>

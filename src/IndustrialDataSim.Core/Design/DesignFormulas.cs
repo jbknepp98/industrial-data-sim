@@ -73,18 +73,27 @@ internal static class DesignFormulas
         {
             var scope = AssetScope(operation.Asset, "an operation") with { Operation = operation.Id };
             string Unit(string material) => catalog.Materials.GetValueOrDefault(material, "");
+            string identity = "operation:" + operation.Id;
             // A continuous rate is in its first consumed (else produced) material per hour;
             // each flow is then an amount per unit of that rate (a yield such as 0.985).
             string rateUnit = Unit(operation.Consumes.Concat(operation.Produces).First().Material);
-            foreach (var flow in operation.Consumes.Concat(operation.Produces))
-            {
-                string unit = operation.Mode == OperationMode.Continuous ? $"{Unit(flow.Material)}/{rateUnit}" : Unit(flow.Material);
-                Add(flow.Quantity, scope, FormulaExpectation.NumberIn(unit, operation.Mode == OperationMode.Continuous ? "a flow per unit of rate" : "a flow quantity"));
-            }
-            if (operation.Duration is { } duration) Add(duration, scope, FormulaExpectation.DurationOf("a batch duration"));
-            if (operation.Cycle is { } cycle) Add(cycle, scope, FormulaExpectation.DurationOf("a cycle time"));
-            if (operation.Rate is { } rate) Add(rate, scope, FormulaExpectation.NumberIn(rateUnit.Length == 0 ? "1/h" : rateUnit + "/h", "a continuous rate (per hour)"));
-            foreach (var phase in operation.Phases) Add(phase.Duration, scope, FormulaExpectation.DurationOf("a phase duration"));
+            foreach (var (flows, name) in new[] { (operation.Consumes, "consumes"), (operation.Produces, "produces") })
+                for (int i = 0; i < flows.Count; i++)
+                {
+                    var flow = flows[i];
+                    string unit = operation.Mode == OperationMode.Continuous ? $"{Unit(flow.Material)}/{rateUnit}" : Unit(flow.Material);
+                    Add(flow.Quantity, scope, FormulaExpectation.NumberIn(unit, operation.Mode == OperationMode.Continuous ? "a flow per unit of rate" : "a flow quantity"),
+                        $"{identity}.{name}[{i}].quantity");
+                }
+            if (operation.Duration is { } duration) Add(duration, scope, FormulaExpectation.DurationOf("a batch duration"), identity + ".duration");
+            if (operation.Cycle is { } cycle) Add(cycle, scope, FormulaExpectation.DurationOf("a cycle time"), identity + ".cycle");
+            if (operation.Rate is { } rate)
+                Add(rate, scope, FormulaExpectation.NumberIn(rateUnit.Length == 0 ? "1/h" : rateUnit + "/h", "a continuous rate (per hour)"), identity + ".rate");
+            foreach (var phase in operation.Phases) Add(phase.Duration, scope, FormulaExpectation.DurationOf("a phase duration"), $"{identity}.phases.{phase.Id}.duration");
+            if (operation.LotSize is { } lotSize && operation.Produces.Count > 0)
+                Add(lotSize, scope, FormulaExpectation.NumberIn(Unit(operation.Produces[0].Material), "a lot size"), identity + ".lotSize");
+            if (operation.Orders?.Changeover is { } changeover)
+                Add(changeover.Duration, scope, FormulaExpectation.DurationOf("a changeover duration"), identity + ".orders.changeover.duration");
         }
 
         foreach (var demand in design.Demand)
@@ -92,12 +101,13 @@ internal static class DesignFormulas
             var pattern = new DesignEventPattern("demand:" + demand.Id, "demand", demand.Id, null, null);
             var plain = new FormulaScope(catalog, "a demand generator") { Allowed = FormulaReferences.SignalHistory };
             string? unit = demand.Material is { } material ? catalog.Materials.GetValueOrDefault(material) : null;
-            Add(demand.Quantity, plain, FormulaExpectation.NumberIn(unit, "a demand quantity"));
-            if (demand.Due is { } due) Add(due, plain, FormulaExpectation.DurationOf("a due time (from when the row is written)"));
+            string identity = "demand:" + demand.Id;
+            Add(demand.Quantity, plain, FormulaExpectation.NumberIn(unit, "a demand quantity"), identity + ".quantity");
+            if (demand.Due is { } due) Add(due, plain, FormulaExpectation.DurationOf("a due time (from when the row is written)"), identity + ".due");
             var fields = plain with { Description = "a demand field", Allowed = FormulaReferences.SignalHistory | FormulaReferences.Event | FormulaReferences.Ids, Event = pattern };
             var table = catalog.Tables[demand.Table];
             foreach (var (column, formula) in demand.Fields)
-                Add(formula, fields, ColumnExpectation(table, column));
+                Add(formula, fields, ColumnExpectation(table, column), $"{identity}.fields.{column}");
         }
 
         foreach (var failure in design.Failures)

@@ -37,8 +37,24 @@ internal sealed class AssetRuntime(DesignAsset definition, DesignArea area)
     /// <summary>The state to return to when an episode ends and no transition has moved the asset out of its down or maintenance state.</summary>
     public string? ReturnState;
 
+    /// <summary>The asset's operations, in design order (rebuilt from the design on resume).</summary>
+    public readonly List<OperationRuntime> Operations = [];
+    /// <summary>Why the asset waits for material or room, or null (see <see cref="AssetHold"/>).</summary>
+    public AssetHold? Hold;
+
     public bool IsRunning => State.Category == StateCategory.Running;
 }
+
+/// <summary>
+/// An asset waiting for material (<see cref="StateCategory.Starved"/>) or for room
+/// (<see cref="StateCategory.Blocked"/>) on behalf of one operation. <see cref="HeldFrom"/>
+/// is the run state to return to; null when the asset has no state of that category and
+/// waits in its run state with the operation stopped. <see cref="Buffer"/> is the buffer
+/// that stopped it (null when the design moved the asset into the state itself).
+/// <see cref="SinceTicks"/> keeps a continuous operation from restarting in the same
+/// instant it stopped, which could otherwise repeat forever within one instant.
+/// </summary>
+internal sealed record AssetHold(StateCategory Kind, string Operation, string? HeldFrom, string? Buffer, long SinceTicks);
 
 /// <summary>
 /// One failure mode's clock. <see cref="Remaining"/> counts running hours to the next
@@ -84,6 +100,8 @@ internal sealed class WorkOrderRuntime
     public required DateTimeOffset Created { get; init; }
     /// <summary>Which repair of the failure mode (or which run of the plan) this is; keys its random draws.</summary>
     public required int Occurrence { get; init; }
+    /// <summary>The repair time a planted failure fixes (minutes), instead of drawing the mode's mttr; null otherwise.</summary>
+    public double? RepairMinutes { get; init; }
     public string Status { get; set; } = "created";
     public string? Technician { get; set; }
     public DateTimeOffset? Started { get; set; }

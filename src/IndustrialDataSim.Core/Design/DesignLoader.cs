@@ -104,6 +104,7 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
         var operations = Operations(root, assets, materials, buffers, tables);
         CheckBufferConnections(buffers, operations);
         var demand = Demand(root, materials, tables);
+        CheckOperationOrders(operations, demand);
         var failures = Failures(root, assets, people, signals);
         var maintenance = Maintenance(root, assets, people);
         var quality = Quality(root, tables);
@@ -275,7 +276,7 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
     {
         var buffers = read.List(root, "buffers", "$", 0, 40, (item, path) =>
         {
-            read.Check(item, path, "id", "material", "capacity", "initial", "from", "to");
+            read.Check(item, path, "id", "material", "capacity", "initial", "from", "to", "low", "high");
             string material = read.Text(item, "material", path) ?? "";
             if (material.Length > 0 && materials.All(m => m.Id != material))
                 read.Add("design.buffer.unknown_material", path + ".material", "Reference a material id declared under materials.");
@@ -291,7 +292,16 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
                         read.Add("design.buffer.unknown_asset", $"{path}.{name}[{j}]", "Reference an asset id declared under assets.");
             if (DesignReaders.Has(item, "from") && DesignReaders.Has(item, "to") && from.Count == 0 && to.Count == 0)
                 read.Add("design.buffer.unconnected", path, "Connect the buffer: list the assets that fill it under from, the assets that draw from it under to, or both.");
-            return new DesignBuffer(read.Id(item, "id", path) ?? "", material, capacity, initial, from, to);
+            // The marks where the engine restarts a starved consumer (low) and a blocked
+            // producer (high). Low above 0 and high below capacity, so a restart never
+            // meets the very condition that stopped it.
+            double low = DesignReaders.Has(item, "low") ? read.Number(item, "low", path, 0, 1e9) : capacity * 0.1;
+            double high = DesignReaders.Has(item, "high") ? read.Number(item, "high", path, 0, 1e9) : capacity * 0.9;
+            if (DesignReaders.Has(item, "low") && (low <= 0 || low > capacity))
+                read.Add("design.buffer.invalid_mark", path + ".low", "Set low above 0 and at most the capacity: a starved consumer restarts when the level is back at low (default 10% of capacity).");
+            if (DesignReaders.Has(item, "high") && high >= capacity)
+                read.Add("design.buffer.invalid_mark", path + ".high", "Set high below the capacity: a blocked producer restarts when the level is back at high (default 90% of capacity).");
+            return new DesignBuffer(read.Id(item, "id", path) ?? "", material, capacity, initial, from, to) { Low = low, High = high };
         }, optional: true);
         read.Unique(buffers.Select(b => b.Id), "$.buffers", "buffer id");
         return buffers;
@@ -321,7 +331,8 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
     {
         var operations = read.List(root, "operations", "$", 0, 100, (item, path) =>
         {
-            read.Check(item, path, "id", "asset", "mode", "runsIn", "consumes", "produces", "duration", "rate", "cycle", "phases", "lotPrefix", "recipeFrom");
+            read.Check(item, path, "id", "asset", "mode", "runsIn", "consumes", "produces", "duration", "rate", "cycle", "phases", "lotPrefix", "recipeFrom",
+                "lotSize", "orders");
             string assetId = read.Text(item, "asset", path) ?? "";
             var asset = assets.FirstOrDefault(a => a.Id == assetId);
             if (assetId.Length > 0 && asset is null)
@@ -380,14 +391,79 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
             string? recipeFrom = read.OptionalText(item, "recipeFrom", path);
             if (recipeFrom is not null && tables.Domain.All(t => t.Name != recipeFrom))
                 read.Add("design.operation.unknown_table", path + ".recipeFrom", "Reference a domain table declared under tables.domain.");
+            if (mode != OperationMode.Continuous && DesignReaders.Has(item, "lotSize"))
+                read.Add("design.operation.field_not_for_mode", path + ".lotSize", "lotSize belongs to continuous operations (a batch or cycle is one lot). Remove it or change mode to continuous.");
+            if (DesignReaders.Has(item, "lotSize") && producesList.Count == 0)
+                read.Add("design.operation.lot_size_without_output", path + ".lotSize", "lotSize counts the first produced material; give the operation a produces flow or remove lotSize.");
+            var orders = OrderIntake(item, path, asset, runsIn);
             return new DesignOperation(read.Id(item, "id", path) ?? "", assetId, mode, runsIn, consumesList, producesList,
                 mode == OperationMode.Batch ? read.OptionalFormula(item, "duration", path) : null,
                 mode == OperationMode.Continuous ? read.OptionalFormula(item, "rate", path) : null,
                 mode == OperationMode.Discrete ? read.OptionalFormula(item, "cycle", path) : null,
-                phases, lotPrefix, recipeFrom);
+                phases, lotPrefix, recipeFrom)
+            {
+                LotSize = mode == OperationMode.Continuous ? read.OptionalFormula(item, "lotSize", path) : null,
+                Orders = orders
+            };
         }, optional: true);
         read.Unique(operations.Select(o => o.Id), "$.operations", "operation id");
         return operations;
+    }
+
+    /// <summary>
+    /// The optional <c>orders</c> section of an operation: <c>{ demand, changeover? }</c>,
+    /// changeover <c>{ on?, state, duration }</c>. The demand id is checked against the
+    /// demand section in <see cref="CheckOperationOrders"/>, which is read later.
+    /// </summary>
+    private DesignOrderIntake? OrderIntake(JsonElement item, string path, DesignAsset? asset, IReadOnlyList<string> runsIn)
+    {
+        if (!DesignReaders.Has(item, "orders")) return null;
+        if (read.Object(item, "orders", path, "design.operation.invalid_orders", "Give orders as an object: { \"demand\": \"<orders demand id>\", \"changeover\": { \"on\": \"grade\", \"state\": \"<setup state>\", \"duration\": \"20m\" } }.") is not { } orders)
+            return null;
+        string ordersPath = path + ".orders";
+        read.Check(orders, ordersPath, "demand", "changeover");
+        string demand = read.Text(orders, "demand", ordersPath) ?? "";
+        DesignChangeover? changeover = null;
+        if (DesignReaders.Has(orders, "changeover") &&
+            read.Object(orders, "changeover", ordersPath, "design.operation.invalid_orders", "Give changeover as an object: { \"on\": \"grade\", \"state\": \"<setup state>\", \"duration\": \"20m\" }.") is { } setup)
+        {
+            string setupPath = ordersPath + ".changeover";
+            read.Check(setup, setupPath, "on", "state", "duration");
+            string state = read.Text(setup, "state", setupPath) ?? "";
+            if (asset is not null && state.Length > 0 && asset.States.All(s => s.Id != state))
+                read.Add("design.operation.unknown_state", setupPath + ".state", "Reference a state id of the operation's asset (usually one of category setup).");
+            else if (runsIn.Contains(state))
+                read.Add("design.operation.changeover_state_runs_in", setupPath + ".state", "The changeover state must not be one the operation runs in; use a separate setup state.");
+            changeover = new DesignChangeover(read.OptionalText(setup, "on", setupPath), state, read.Formula(setup, "duration", setupPath));
+        }
+        return new DesignOrderIntake(demand, changeover);
+    }
+
+    /// <summary>
+    /// An operation's orders must come from an <c>orders</c> generator of a material the
+    /// operation produces, and a changeover's <c>on</c> must be one of the generator's fields.
+    /// </summary>
+    private void CheckOperationOrders(IReadOnlyList<DesignOperation> operations, IReadOnlyList<DesignDemand> demand)
+    {
+        for (int i = 0; i < operations.Count; i++)
+        {
+            if (operations[i].Orders is not { } orders) continue;
+            string path = $"$.operations[{i}].orders";
+            var generator = demand.FirstOrDefault(d => d.Id == orders.Demand);
+            if (generator is null)
+            {
+                if (orders.Demand.Length > 0)
+                    read.Add("design.operation.unknown_demand", path + ".demand", "Reference a demand id declared under demand (of kind orders).");
+                continue;
+            }
+            if (generator.Kind != DemandKind.Orders)
+                read.Add("design.operation.demand_not_orders", path + ".demand", "Only an orders generator feeds operations. Use a demand of kind orders, or leave orders out (dispatch and profile generators are read with latest()).");
+            else if (operations[i].Produces.All(p => p.Material != generator.Material))
+                read.Add("design.operation.order_material_not_produced", path + ".demand", $"The operation does not produce the ordered material ({generator.Material}). Take the orders on the operation that makes it.");
+            if (orders.Changeover?.On is { } on && !generator.Fields.ContainsKey(on))
+                read.Add("design.operation.unknown_changeover_field", path + ".changeover.on",
+                    $"Use one of the generator's fields ({string.Join(", ", generator.Fields.Keys)}), or leave on out to change over when the ordered material changes.");
+        }
     }
 
     private IReadOnlyList<DesignDemand> Demand(JsonElement root, IReadOnlyList<DesignMaterial> materials, DesignTables tables)

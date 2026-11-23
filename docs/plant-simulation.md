@@ -37,11 +37,12 @@ the AI in the interview. Plants described on this page keep the 2.0 engine. The
 design format, its core tables and every loader error code are documented in
 [plant-design-format.md](plant-design-format.md); the first hand-written design is
 [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json).
-Status (phases 1-3 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
+Status (phases 1-4 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
 its loader and the formula language exist (every formula is compiled when a design
-loads), and the 3.0 engine runs a design's assets, failures and maintenance (see
-[3.0 engine](#30-engine) at the end of this page). Operations, buffers, demand,
-rules, signals, quality and stories follow in phases 4-5; nothing hosts a design yet.
+loads), and the 3.0 engine runs a design's assets, failures and maintenance, and its
+material: operations, buffers with starvation and blocking, lots and genealogy, demand
+and orders (see [3.0 engine](#30-engine) at the end of this page). Rules, signals,
+quality and stories follow in phase 5; nothing hosts a design yet.
 
 ## Commands
 
@@ -1156,30 +1157,42 @@ attachment id instead of copying them. Error codes: `design_store.not_found`,
 ## 3.0 engine
 
 `IndustrialDataSim.Core.Design.DesignEngine` runs a loaded plant design
-(`DesignLoader.Load`) on one clock: `DesignEngine.Run(design, endUtc, from?, snapshotAtUtc?)`
+(`DesignLoader.Load`) on one clock: `DesignEngine.Run(design, endUtc, from?, snapshotAtUtc?, options?)`
 returns a `DesignRun` with the row changes, each asset's state segments, the failure
-records, the warning ramps, the occurrences rules will react to, run-time formula
-issues and, when asked, a snapshot. It sits beside the 2.0 engine and shares only
+records, the warning ramps, the occurrences rules will react to, run-time issues and,
+when asked, a snapshot; and for the material: buffer level segments, finished
+batches, cycles and runs (`OperationRecords`, with phase spans), lots with their
+parents, orders, demand firings, and per-operation and per-buffer totals since the
+plant start. `options.PlantedFailures` plants a failure of a mode at an instant
+(optionally with a fixed repair time): the test hook for the cascade and the mechanism
+Phase 5's story failures will use. It sits beside the 2.0 engine and shares only
 plumbing with it (`Core/Plant/Shared`: the event key and whole-second rounding, the
 change log, readable id allocation), moved out of `PlantEngine` without changing its
 output: `PlantGoldenOutputTests` hashes the change log and a tag grid of
 bluebird-bev and every available storyline on each base over 7 days, recorded before
-the move. Status: Phase 3 of the 3.0 plan (assets, failures, maintenance, core tables,
-snapshots). Until Phase 4, buffer levels hold their initial values and `op.*` reads as
-no operation; until Phase 5, formulas run by the engine cannot read signals, events or
-tables (a formula that does fails at run time and is reported once).
+the move. Status: phases 3-4 of the 3.0 plan (assets, failures, maintenance, core
+tables, snapshots; operations, buffers, lots, demand). Until Phase 5, formulas run by
+the engine cannot read signals or `lookup()` (a formula that does fails at run time and
+is reported once); `latest()` reads the rows the engine writes, and demand fields read
+their `event.*`.
 
 ### Events and their order
 
 Pending events are plain data (`DesignEvent`): `Transition` (an `after` delay
 elapsed), `FailureDue`, `FailureDetected`, `WorkOrderAssign`, `WorkOrderStart`,
-`WorkOrderComplete`, `ShiftStart`, `PreventiveDue` and `Timer` (an asset's periodic
-condition check). Event times round up to whole seconds. Events at the same instant
-run completions first, then failures and detections, then transitions, condition
-checks and work starting, then preventive plans, then assignment; within one level,
-in the order they were queued. Shift starts and preventive due dates are queued a day
-at a time as the clock reaches each day, with fixed calendar orders, so queuing them
-lazily cannot change the order.
+`WorkOrderComplete`, `ShiftStart`, `PreventiveDue`, `Timer` (an asset's periodic
+condition and rate check), `OperationEnd` (a batch or cycle has processed),
+`OperationBoundary` (a continuous lot size or order reached), `BufferWatch`,
+`ChangeoverDone`, `DemandDue` and `PlantedFailure`. Event times round up to whole
+seconds (except a buffer's empty or full watch, which rounds down; see below). Events
+at the same instant run completions (work orders, batch ends, lot boundaries) first,
+then failures and detections, then transitions, condition checks, work starting,
+buffer watches and changeover ends, then preventive plans and demand, then
+assignment; within one level, in the order they were queued. Shift starts, preventive
+due dates and demand firings are queued a day at a time as the clock reaches each day,
+with fixed calendar orders, so queuing them lazily cannot change the order. Every
+event begins by settling continuous flows to its instant and ends by restarting
+waiting assets and closing buffer level segments.
 
 ### Asset state machines
 
@@ -1245,35 +1258,147 @@ At the first instant the engine writes the reference rows (`assets`, `materials`
 `people`, `skills`, `person_skills`); then `asset_states`, `downtime_events`,
 `work_orders` and `work_order_status` as things happen. Keys are readable
 (`WO-000001`, `DT-000001`, `AS-000001`, status rows `WO-000001-02`); `id()` in formulas
-gives `CO000001`. Table names in the change log are the core names; the plant's prefix
-is added when rows are stored (Phase 6). `lots` and `lot_genealogy` come with
-operations in Phase 4.
+gives `CO000001`, lots `H000001`. Table names in the change log are the core names;
+the plant's prefix is added when rows are stored (Phase 6). `lots` and
+`lot_genealogy` rows are written as lots complete (below); demand generators write
+rows to their own (domain) tables.
+
+### Operations
+
+An operation runs while its asset is in one of its `runsIn` states; entering such a
+state starts or resumes it, leaving one stops or pauses it (a failure, preventive work,
+a changeover, a design transition). The engine is industry-neutral: it knows modes,
+flows and buffers, never furnaces or fillers.
+
+- **Batch and discrete** (a discrete cycle is a batch without phases). A batch starts
+  when the asset is in a run state, in service, no batch is in progress and every
+  buffered input holds its quantity. Quantities are evaluated at each attempt with
+  random draws keyed by the batch number (a retry draws the same values but reads
+  current levels). Inputs are taken at the start, oldest lot first; then `duration`
+  (or `cycle`) and the phases are evaluated, so they may read `op.consumed(...)`.
+  Phases split the duration in proportion to their own durations. A pause stops the
+  processing clock; resuming continues it. At the end outputs are evaluated and put
+  into their buffers if they fit; otherwise the batch holds them and the asset waits
+  blocked. The next batch starts at once if it can.
+- **Continuous**: the rate (per hour) times each flow's quantity per unit of rate gives
+  each flow per hour. The rate and the flow quantities are evaluated when a run starts
+  and at every check of the asset (`checkEvery`; an asset with a continuous operation
+  is always checked), with random draws keyed by the run, so the rate changes only when
+  what it reads changes. Flows are exactly linear between events: each event first
+  moves the material since the last one (`Settle`). Slowing down is the design's: a
+  rate formula reads its buffers (the steel caster's speed follows its ladle queue);
+  stopping at an empty or full buffer is the engine's.
+- **Records and events**: each finished batch, cycle or run is a
+  `DesignOperationRecord`; `operation.started` and `operation.finished` occurrences
+  carry `asset`, `operation`, `lot`, `inputLot`, `duration`, `consumed`, `produced`,
+  `phaseTime` and `order`. `op.*` reads the asset's operation in progress (or the
+  operation a formula belongs to): `active`, `done` (processed, including a batch
+  holding its outputs), `elapsed`, `progress` (batch: processing fraction; continuous:
+  fraction of the lot size), `phase`, `phaseElapsed`, `phaseProgress`, `lot`,
+  `consumed`, `produced`.
+
+### Buffers, starvation and blocking
+
+A buffer's level changes in steps (batches take inputs at their start and put outputs
+at their end) and linearly (continuous flows). Its history is a list of linear
+`DesignBufferSegment`s; `DesignRun.BufferLevelAt` reads it (signals will, for
+`buffer("x").level`).
+
+- **Limits are exact**: when continuous consumers would empty a buffer, a watch event
+  runs at the last whole second before it empties; the consumers stop there and their
+  assets go to their first `starved` state. Under one second of flow stays in the
+  buffer, so levels never go below 0. Producers filling a buffer stop the same way one
+  second short of capacity and go to their first `blocked` state. Levels are never
+  clamped: what goes in and out balances exactly (`DesignRun.BufferTotals`).
+- **Restart**: a waiting asset returns to the run state it came from when its material
+  or room is back: a continuous consumer when the level reaches the buffer's `low`
+  mark (default 10% of capacity, and at least 10 seconds of its flow), a continuous
+  producer when it falls to `high` (default 90%), a batch consumer when its quantity
+  is there, a held batch when its outputs fit. Restarts driven by a continuous flow
+  are watch events at the first whole second the level is reached; restarts after a
+  step happen at the step's instant. A continuous operation never restarts in the
+  instant it stopped.
+- **The asset's states**: the design names the waiting states by giving the asset a
+  state of category `starved` or `blocked`; without one the asset keeps its run state
+  with the operation stopped. An asset that enters a starved or blocked state any other
+  way (a design transition, a return from repair) waits the same way for its
+  operation. Its design transitions still apply while it waits (the steel caster turns
+  around after 20 minutes without a ladle). Failure clocks count only `running`, so a
+  starved or blocked asset does not wear.
+
+### Lots and genealogy
+
+An operation with a `lotPrefix` makes lots of its first produced material: one per
+batch or cycle; for a continuous operation one per `lotSize` (a boundary event) or per
+run. A lot's parents are the lots it consumed from its buffered inputs, first in,
+first out per buffer, with the quantity taken from each. An operation without a
+prefix passes its first buffered input's lots through in proportion, so genealogy
+reads coil → slab → heat though the material changes on the way. A buffer's initial
+stock is untracked material used first. When a lot completes the engine inserts its
+`lots` row (status `complete`, `created_utc` its start), one `lot_genealogy` row per
+parent and a `lot.created` occurrence (`lot`, `parentLot` = the parent that gave the
+most, `material`, `asset`, `operation`, `quantity`, `sequence`, `duration`, `order`).
+
+### Demand and orders
+
+Each generator writes a row to its table when it fires (fields by formula, reading
+`event.quantity`, `event.due`, `event.sequence`) and emits `demand:<id>`. Orders
+arrive as a Poisson process with mean interval `every`; each UTC day's arrival times
+come from the generator's own stream `demand:<id>:<yyyy-MM-dd>`, so adding a
+generator or a day never moves another's arrivals and a snapshot needs no stream
+position. `dispatch`, `profile` and `calendar` generators fire at the plant start and
+every `every` after; an operation or signal follows a dispatch target or load level
+with `latest()`. Due times are whole seconds.
+
+An operation with `orders` works one order at a time, earliest due first (then
+earliest arrival). What it makes of the ordered material counts toward the order
+(continuous: a boundary event at the instant the quantity is made); then it takes the
+next. Before an order whose changeover field (or material) differs from the previous
+order's, the asset goes to the changeover state for the changeover duration (keyed by
+the changeover's count), then back to its run state; an interrupted changeover starts
+again when the asset returns to the changeover state. Without open orders an
+operation makes to stock, and a running continuous operation takes a new order the
+moment it arrives. `DesignRun.Orders` lists each order's operation, start, completion
+and amount made.
 
 ### Snapshots
 
-`DesignSnapshot` (`DesignEngine.EngineVersion` 1, separate from 2.0's) holds the
+`DesignSnapshot` (`DesignEngine.EngineVersion` 2, separate from 2.0's; version 1
+snapshots are refused) holds the
 pending events with their ordering keys, every failure stream's position, the
 counters (change sequence, event order, failures, engine and formula ids), the
 formula state store (`previous`, `sumLast`), the last good value of duration
 formulas, which formulas already reported a run-time error, each asset's state
 machine and out-of-service episode, failure clocks and open warning segments, open
-work orders, technicians, preventive calendars and unrepaired failures. Resuming from a
-snapshot taken at any instant gives exactly the changes, segments, failures, warnings
-and occurrences of a straight run after it (tested at ten random instants). A snapshot
-of another engine version or another design (different seed, start, assets, failure
-modes, people or plans) is refused with `DesignSnapshotException`; the caller replays
-from the start.
+work orders, technicians, preventive calendars and unrepaired failures; and every
+buffer (level, net rate, open level segment, queued watch, lot queue, totals), every
+operation (batch or run in progress, phases and processing stretches, rates, open lot
+and its parents, current order and changeover, totals), each asset's wait, every
+demand generator (count and open orders), the latest row of each table, lot id
+counters, the instant flows are settled to and planted repair times. Resuming from a
+snapshot taken at any instant gives exactly the changes, segments, failures, warnings,
+occurrences, buffer segments, operation records, lots, orders, demand records and
+totals of a straight run after it (tested at random instants, including mid-outage). A
+snapshot of another engine version or another design (different seed, start, assets,
+failure modes, people, plans, buffers, operations or demand) is refused with
+`DesignSnapshotException`; the caller replays from the start.
 
-### Extension points for phases 4-5
+### Extension points for Phase 5
 
 - New event kinds go in `DesignEventKind` with a priority in `DesignEventOrder`.
-- `IFormulaContext.BufferLevel` and `Operation` in `DesignEngine.cs` are where buffers
-  and operations plug in; leaving and entering `running` already pauses and resumes
-  failure clocks, so starvation and blocking need no extra failure logic.
-- `Emit` records `asset.state`, `failure.detected` and `failure.repaired` occurrences
-  with the event fields of the format; rules (Phase 5) match them at that point.
-- Signals read `DesignRun.Segments`, `Failures` and `Warnings` (pure data).
+- `Emit` records `asset.state`, `failure.detected`, `failure.repaired`,
+  `operation.started`, `operation.finished`, `lot.created` (target: the material) and
+  `demand` (target: the generator) occurrences with the event fields of the format;
+  rules match them at that point. `IFormulaContext.EventField` already serves
+  `event.*` from the current event's fields (`currentEvent` in `DesignDemand.cs`),
+  including the call fields `consumed`, `produced` and `phaseTime`.
+- Rule rows written with `Record` are tracked for `latest()` automatically;
+  `lookup()` and `row.*` still return nothing.
+- Signals read `DesignRun.Segments`, `Failures`, `Warnings`, `BufferSegments`
+  (`buffer().*` at any instant), `OperationRecords` (phase spans for `op.phase`, cycle
+  counts as prefix sums by end time), `Lots` and `DemandRecords` (pure data).
+- Story `fail` events can use the planted-failure mechanism (`PlantedFailure` event).
 
-A 30-day steel run takes about 0.4 s on the Mac (1,556 changes: 18 failures, 44 work
-orders of which 26 preventive, 44 downtimes, 532 state rows). `DesignEngineCoreTests`
-covers the behavior above.
+A 30-day steel run takes about 0.4 s on the Mac (about 31,000 changes, 24.5 heats and
+3,500 t of coil a day, about 197,000 buffer segments). `DesignEngineCoreTests` and
+`DesignProcessTests` cover the behavior above.

@@ -282,7 +282,8 @@ internal sealed partial class FormulaBinder
             "capacity" => new ConstantNode(FormulaType.Number(unit), column, FormulaValue.Of(capacity)),
             "free" => new ReferenceNode(FormulaType.Number(unit), column, f => FormulaValue.Of(capacity - f.Context.BufferLevel(id))),
             "fraction" => new ReferenceNode(FormulaType.Plain, column, f => FormulaValue.Of(f.Context.BufferLevel(id) / capacity)),
-            _ => Error("design.formula.unknown_reference", column, "buffer has no member with this name. Use level, free, capacity or fraction (0 to 1)." + Suggest(name, ["level", "free", "capacity", "fraction"]))
+            "nextLot" => new ReferenceNode(FormulaType.Number(unit), column, f => FormulaValue.Of(f.Context.BufferNextLot(id))),
+            _ => Error("design.formula.unknown_reference", column, "buffer has no member with this name. Use level, free, capacity, fraction (0 to 1) or nextLot (the quantity of the oldest lot in it)." + Suggest(name, ["level", "free", "capacity", "fraction", "nextLot"]))
         };
     }
 
@@ -316,6 +317,7 @@ internal sealed partial class FormulaBinder
         {
             case "operation.started" or "operation.finished":
                 fields["asset"] = text; fields["operation"] = text; fields["lot"] = text; fields["inputLot"] = text; fields["duration"] = duration;
+                fields["order"] = text;
                 if (Catalog.Operations.TryGetValue(target, out var operation))
                 {
                     fields["consumed"] = new(FormulaType.Plain, operation.Consumes.Distinct().ToDictionary(m => m, MaterialAmount, StringComparer.Ordinal));
@@ -337,6 +339,7 @@ internal sealed partial class FormulaBinder
             case "lot.created":
                 fields["lot"] = text; fields["parentLot"] = text; fields["material"] = text; fields["asset"] = text; fields["operation"] = text;
                 fields["quantity"] = new(MaterialAmount(target)); fields["sequence"] = new(FormulaType.PlainInteger); fields["duration"] = duration;
+                fields["order"] = text;
                 break;
             case "demand":
                 fields["demand"] = text; fields["sequence"] = new(FormulaType.PlainInteger);

@@ -27,6 +27,28 @@ internal sealed partial class DesignSimulation
     private void FailureDue(AssetRuntime asset, FailureRuntime failure, int version)
     {
         if (version != failure.Version || !asset.IsRunning) return;
+        StartFailure(asset, failure, planted: false, repairMinutes: 0);
+    }
+
+    /// <summary>
+    /// A failure the caller planted: it happens now whatever the mode's running hours say
+    /// (its clock is left as it is), unless the mode is already failed or the asset is out
+    /// of service, which is reported once and skipped.
+    /// </summary>
+    private void PlantedFailure(AssetRuntime asset, FailureRuntime failure, double repairMinutes)
+    {
+        if (failure.Active || asset.ActiveFailure is not null || asset.PreventiveInProgress)
+        {
+            issues.Add(new DesignRuntimeIssue("design.engine.planted_failure_skipped", "$.failures", now,
+                $"The planted failure {failure.Definition.Id} was skipped: {asset.Definition.Id} was already failed or under preventive work at that instant. Plant it at another time."));
+            return;
+        }
+        StartFailure(asset, failure, planted: true, repairMinutes);
+    }
+
+    /// <summary>The asset fails: downtime row, down state, detection queued; a natural failure redraws the mode's clock.</summary>
+    private void StartFailure(AssetRuntime asset, FailureRuntime failure, bool planted, double repairMinutes)
+    {
         failure.Active = true;
         failure.Occurrences++;
         asset.ActiveFailure = failure.Definition.Id;
@@ -34,7 +56,9 @@ internal sealed partial class DesignSimulation
         asset.ReturnState = asset.State.Id;
         string downtime = ids.Next("DT");
         long number = ++failureCount;
-        failures.Add(new DesignFailureRecord(number, failure.Definition.Id, asset.Definition.Id, failure.Drawn, now, null, null, downtime, null, failure.LeadHours));
+        failures.Add(new DesignFailureRecord(number, failure.Definition.Id, asset.Definition.Id, planted ? 0 : failure.Drawn, now, null, null, downtime, null,
+            failure.LeadHours, planted));
+        if (planted && repairMinutes > 0) plantedRepairs[number] = repairMinutes;
         Record("downtime_events", downtime, "insert", new()
         {
             ["downtime_id"] = downtime, ["asset_id"] = asset.Definition.Id, ["area_id"] = asset.Area.Id, ["category"] = "unplanned",
@@ -47,7 +71,8 @@ internal sealed partial class DesignSimulation
         if (asset.State.Category is not (StateCategory.Down or StateCategory.Maintenance))
             SetState(asset, FirstStateOf(asset, StateCategory.Down)!.Id, failure.Definition.Id);
         // The next time to failure counts from the repair (the clock is paused while down).
-        failure.Remaining = failure.Drawn = failure.Random.Exponential(failure.Definition.MtbfHours);
+        // A planted failure leaves the clock (and the mode's stream) as it was.
+        if (!planted) failure.Remaining = failure.Drawn = failure.Random.Exponential(failure.Definition.MtbfHours);
         At(now + TimeSpan.FromMinutes(failure.Definition.DetectionMinutes),
             new DesignEvent(DesignEventKind.FailureDetected, Asset: asset.Definition.Id, Target: failure.Definition.Id, Index: (int)number));
     }
@@ -61,7 +86,8 @@ internal sealed partial class DesignSimulation
         {
             Id = ids.Next("WO"), Asset = asset.Definition.Id, Kind = "corrective", Failure = failure.Definition.Id, FailureNumber = number,
             Skill = failure.Definition.Skill, Priority = "high", Description = failure.Definition.Name, Created = now,
-            Occurrence = failure.Occurrences, DowntimeId = record.DowntimeId, DowntimeStart = record.FailedUtc
+            Occurrence = failure.Occurrences, DowntimeId = record.DowntimeId, DowntimeStart = record.FailedUtc,
+            RepairMinutes = plantedRepairs.Remove(number, out double planted) ? planted : null
         };
         failures[slot] = record with { DetectedUtc = now, WorkOrderId = order.Id };
         Record("downtime_events", record.DowntimeId, "update", new() { ["detected_utc"] = now });
@@ -144,7 +170,7 @@ internal sealed partial class DesignSimulation
             order.Technician = technician.Person.Id;
             string drawKey = order.Kind == "corrective" ? $"repair:{order.Failure}:{order.Occurrence}" : $"preventive:{order.Plan}:{order.Occurrence}";
             var work = order.Kind == "corrective" ? failureModes[order.Failure!].Definition.Mttr : preventive[order.Plan!].Definition.Duration;
-            order.WorkMinutes = Math.Max(1, EvaluateMinutes(work, 0, drawKey, FallbackWorkMinutes));
+            order.WorkMinutes = order.RepairMinutes ?? Math.Max(1, EvaluateMinutes(work, 0, drawKey, FallbackWorkMinutes));
             double response = new PlantRandom(design.Seed, "response:" + drawKey).Uniform(MinimumResponseMinutes, MaximumResponseMinutes);
             Record("work_orders", order.Id, "update", new() { ["status"] = "assigned", ["assigned_to"] = order.Technician });
             StatusChange(order, "assigned", "Assigned to " + technician.Person.Name);

@@ -171,8 +171,10 @@ public class DesignEngineCoreTests
     {
         var before = RunSteel();
         var json = Steel();
-        // A new mode on RM1 (which has none) repaired by a new person with a new skill, so
-        // no technician is shared: every other mode's failures must stay exactly where they were.
+        // A new mode repaired by a new person with a new skill, so no technician is shared.
+        // It goes on the tundish, which moves no material: since Phase 4 a failure of an
+        // asset in the material flow starves or blocks its neighbours and so moves their
+        // running hours (their failure times), though never their draws.
         json["people"]!["skills"]!.AsArray().Add(new JsonObject { ["id"] = "lubrication", ["name"] = "Lubrication" });
         json["people"]!["people"]!.AsArray().Add(new JsonObject
         {
@@ -180,14 +182,21 @@ public class DesignEngineCoreTests
         });
         json["failures"]!.AsArray().Insert(0, new JsonObject
         {
-            ["id"] = "rm1_lube_pump", ["asset"] = "RM1", ["name"] = "Roughing mill lube pump trip", ["mtbf"] = 60, ["mttr"] = "normal(40m, 5m)",
+            ["id"] = "rm1_lube_pump", ["asset"] = "TUN1", ["name"] = "Tundish car hydraulic trip", ["mtbf"] = 60, ["mttr"] = "normal(40m, 5m)",
             ["skill"] = "lubrication", ["detection"] = 2, ["category"] = "unplanned"
         });
         var after = RunSteel(json);
         Assert.True(after.Failures.Count(f => f.Failure == "rm1_lube_pump") >= 5);
-        string Others(DesignRun run) => JsonSerializer.Serialize(run.Failures.Where(f => f.Failure != "rm1_lube_pump")
+        // Modes of other assets fail exactly where they did.
+        string Others(DesignRun run) => JsonSerializer.Serialize(run.Failures.Where(f => f.Asset != "TUN1")
             .Select(f => new { f.Failure, f.RunHoursToFailure, f.FailedUtc, f.DetectedUtc, f.RepairedUtc }));
         Assert.Equal(Others(before), Others(after));
+        // The tundish's own mode keeps its draws (its running hours, and so its times, change).
+        var clogBefore = before.Failures.Where(f => f.Failure == "tundish_nozzle_clog").Select(f => f.RunHoursToFailure).ToList();
+        var clogAfter = after.Failures.Where(f => f.Failure == "tundish_nozzle_clog").Select(f => f.RunHoursToFailure).ToList();
+        int common = Math.Min(clogBefore.Count, clogAfter.Count);
+        Assert.True(common >= 2);
+        Assert.Equal(clogBefore.Take(common), clogAfter.Take(common));
     }
 
     [Fact]
@@ -278,7 +287,7 @@ public class DesignEngineCoreTests
         var at = design.StartUtc.AddDays(4).AddSeconds(17);
         var snapshot = DesignEngine.Run(design, at.AddMinutes(5), snapshotAtUtc: at).Snapshot!;
         var state = JsonNode.Parse(snapshot.State)!.AsObject();
-        Assert.Contains(state["FormulaState"]!.AsArray(), e => e!["Key"]!.GetValue<string>().StartsWith("asset:RM1.transitions[5].when#", StringComparison.Ordinal));
+        Assert.Contains(state["FormulaState"]!.AsArray(), e => e!["Key"]!.GetValue<string>().StartsWith("asset:RM1.transitions[3].when#", StringComparison.Ordinal));
         var straight = DesignEngine.Run(design, design.StartUtc.AddDays(6));
         var resumed = DesignEngine.Run(design, design.StartUtc.AddDays(6), snapshot);
         Assert.Equal(JsonSerializer.Serialize(straight.Changes.Where(c => c.Sequence > snapshot.ChangeSequence)), JsonSerializer.Serialize(resumed.Changes));
@@ -329,7 +338,8 @@ public class DesignEngineCoreTests
         Assert.Contains(run.Segments, s => s.Asset == "EAF1" && s.State == "down" && s.Start == eafFailure.FailedUtc && s.Reason == eafFailure.Failure);
         Assert.Contains(run.Segments, s => s.Asset == "EAF1" && s.State == "repair" && s.End == eafFailure.RepairedUtc);
         // Occurrences for rules (Phase 5): every state change, detection and repair.
-        Assert.Equal(run.Segments.Count - run.Design.Assets.Count, run.Occurrences.Count(o => o.Kind == "asset.state"));
+        // (Counted from rows: a state the engine enters and leaves in one instant has a row but no segment.)
+        Assert.Equal(Inserts(run, "asset_states").Count() - run.Design.Assets.Count, run.Occurrences.Count(o => o.Kind == "asset.state"));
         Assert.Equal(run.Failures.Count(f => f.DetectedUtc is not null), run.Occurrences.Count(o => o.Kind == "failure.detected"));
         Assert.Equal(run.Failures.Count(f => f.RepairedUtc is not null), run.Occurrences.Count(o => o.Kind == "failure.repaired"));
     }
@@ -378,11 +388,12 @@ public class DesignEngineCoreTests
         Assert.All(Inserts(run, "work_orders"), c => Assert.Matches(new Regex("^WO-[0-9]{6}$"), c.Key));
         Assert.All(Inserts(run, "downtime_events"), c => Assert.Matches(new Regex("^DT-[0-9]{6}$"), c.Key));
         Assert.All(Inserts(run, "work_order_status"), c => Assert.Matches(new Regex("^WO-[0-9]{6}-[0-9]{2}$"), c.Key));
-        // Every column written belongs to its core table.
+        // Every column written belongs to its table (core, or a domain table written by a demand generator).
         foreach (var change in run.Changes)
         {
-            var table = DesignCoreTables.All.First(t => t.Name == change.Table);
-            Assert.All(change.Columns.Keys, column => Assert.Contains(table.Columns, c => c.Name == column));
+            var columns = DesignCoreTables.All.FirstOrDefault(t => t.Name == change.Table)?.Columns.Select(c => c.Name)
+                ?? design.Tables.Domain.First(t => t.Name == change.Table).Columns.Select(c => c.Name);
+            Assert.All(change.Columns.Keys, column => Assert.Contains(column, columns));
         }
         // Sequence numbers are 1, 2, 3 ... in order.
         Assert.Equal(Enumerable.Range(1, run.Changes.Count).Select(i => (long)i), run.Changes.Select(c => c.Sequence));
@@ -397,9 +408,10 @@ public class DesignEngineCoreTests
         var run = RunSteel(json);
         var issue = Assert.Single(run.Issues);
         Assert.Equal("design.formula.runtime", issue.Code);
-        Assert.Equal("$.assets[5].transitions[5].when", issue.Path);
+        Assert.Equal("$.assets[5].transitions[3].when", issue.Path);
         Assert.Contains("else fallback", issue.Message);
-        Assert.DoesNotContain(run.Segments, s => s.Asset == "RM1" && s.State == "starved");
+        // The failing condition never moved RM1 (it still starves when its input empties, by the engine).
+        Assert.DoesNotContain(run.Segments, s => s.Asset == "RM1" && s.State == "starved" && s.Reason == "transition");
     }
 
     [Fact]

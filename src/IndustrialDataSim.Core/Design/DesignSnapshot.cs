@@ -5,7 +5,7 @@ using IndustrialDataSim.Core.Plant.Shared;
 
 namespace IndustrialDataSim.Core.Design;
 
-// Snapshots of the 3.0 engine (DesignEngine.EngineVersion 1).
+// Snapshots of the 3.0 engine (DesignEngine.EngineVersion 2).
 //
 // A snapshot holds everything a resumed run needs to continue exactly as a straight run
 // would: every pending event with its ordering key, every random stream position (one
@@ -15,7 +15,13 @@ namespace IndustrialDataSim.Core.Design;
 // and which formulas already reported a run-time error, each asset's state machine
 // (state, entry time, version, elapsed after-delays, running-since, episode), each
 // failure clock and warning segment, open work orders, technicians, preventive
-// calendars and unrepaired failure records.
+// calendars and unrepaired failure records; since version 2 also every buffer (level,
+// net rate, open level segment, queued watch, lots in it, totals), every operation (its
+// batch or run in progress, phases, rates, open lot and parents, order and changeover,
+// totals), each asset's wait (hold), every demand generator (its count and open
+// orders), the latest row of each table, lot id counters, the instant flows are settled
+// to and the repair times of planted failures not yet detected. Demand arrival streams
+// are per day and regenerated when a day is queued, so they need no position.
 internal sealed partial class DesignSimulation
 {
     private sealed record StateDto(
@@ -24,11 +30,38 @@ internal sealed partial class DesignSimulation
         List<AssetDto> Assets, List<FailureDto> Failures, List<WorkOrderRuntime> WorkOrders, List<TechnicianDto> Technicians,
         List<PreventiveDto> Preventive, List<DesignFailureRecord> OpenFailures,
         List<FormulaStateEntry> FormulaState, List<string> ReportedFormulas, Dictionary<string, double> LastGood,
-        List<EventDto> Events);
+        List<EventDto> Events,
+        DateTimeOffset SettledAt, Dictionary<string, int> LotIds, List<BufferState> Buffers, List<OperationState> Operations,
+        List<DemandState> Demand, List<LatestRowDto> LatestRows, Dictionary<long, double> PlantedRepairs);
+
+    /// <summary>A table's latest row with typed values (row values are text, numbers, true/false or timestamps).</summary>
+    private sealed record LatestRowDto(string Table, string Key, List<LatestValueDto> Columns);
+
+    private sealed record LatestValueDto(string Column, string Kind, string? Text, double Number, bool Flag, DateTimeOffset? Time);
+
+    private static LatestValueDto ToDto(string column, object? value) => value switch
+    {
+        null => new(column, "null", null, 0, false, null),
+        string text => new(column, "text", text, 0, false, null),
+        bool flag => new(column, "bool", null, 0, flag, null),
+        DateTimeOffset time => new(column, "time", null, 0, false, time),
+        long or int => new(column, "integer", null, Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture), false, null),
+        _ => new(column, "number", null, Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture), false, null)
+    };
+
+    private static object? FromDto(LatestValueDto value) => value.Kind switch
+    {
+        "text" => value.Text,
+        "bool" => value.Flag,
+        "time" => value.Time,
+        "integer" => (long)value.Number,
+        "number" => value.Number,
+        _ => null
+    };
 
     private sealed record AssetDto(string Id, string State, DateTimeOffset StateStart, int Version, string StateRowId, string StateReason,
         List<int> ElapsedAfter, DateTimeOffset? RunningSince, string? ActiveFailure, string? ActiveWorkOrder, string? LastCompletedWorkOrder,
-        bool PreventiveInProgress, string? ReturnState);
+        bool PreventiveInProgress, string? ReturnState, AssetHold? Hold);
 
     private sealed record FailureDto(string Id, ulong Random, double Drawn, double Remaining, int Version, bool Active, int Occurrences,
         DateTimeOffset WarningSince, double WarningFrom);
@@ -52,7 +85,8 @@ internal sealed partial class DesignSimulation
     private string DesignKey() => string.Join("|",
         design.Simulation, design.Seed, design.StartUtc.UtcTicks,
         string.Join(",", design.Assets.Select(a => a.Id)), string.Join(",", design.Failures.Select(f => f.Id)),
-        string.Join(",", design.People.People.Select(p => p.Id)), string.Join(",", design.Maintenance.Preventive.Select(p => p.Id)));
+        string.Join(",", design.People.People.Select(p => p.Id)), string.Join(",", design.Maintenance.Preventive.Select(p => p.Id)),
+        string.Join(",", design.Buffers.Select(b => b.Id)), string.Join(",", design.Operations.Select(o => o.Id)), string.Join(",", design.Demand.Select(d => d.Id)));
 
     private DesignSnapshot Capture(DateTimeOffset at)
     {
@@ -61,7 +95,7 @@ internal sealed partial class DesignSimulation
             new Dictionary<string, int>(ids.Counters, StringComparer.Ordinal), new Dictionary<string, int>(formulaIds.Counters, StringComparer.Ordinal),
             assets.Values.Select(a => new AssetDto(a.Definition.Id, a.State.Id, a.StateStart, a.Version, a.StateRowId, a.StateReason,
                 a.ElapsedAfter.Order().ToList(), a.RunningSince, a.ActiveFailure, a.ActiveWorkOrder, a.LastCompletedWorkOrder,
-                a.PreventiveInProgress, a.ReturnState)).ToList(),
+                a.PreventiveInProgress, a.ReturnState, a.Hold)).ToList(),
             failureModes.Values.Select(f => new FailureDto(f.Definition.Id, f.Random.State, f.Drawn, f.Remaining, f.Version, f.Active,
                 f.Occurrences, f.WarningSince, f.WarningFrom)).ToList(),
             openWorkOrders,
@@ -72,7 +106,11 @@ internal sealed partial class DesignSimulation
             formulaState.Snapshot().ToList(), reportedFormulas.Order(StringComparer.Ordinal).ToList(),
             new Dictionary<string, double>(lastGood, StringComparer.Ordinal),
             events.UnorderedItems.Select(e => new EventDto(e.Priority.Ticks, e.Priority.Priority, e.Priority.Order, e.Element))
-                .OrderBy(e => e.Ticks).ThenBy(e => e.Priority).ThenBy(e => e.Order).ToList());
+                .OrderBy(e => e.Ticks).ThenBy(e => e.Priority).ThenBy(e => e.Order).ToList(),
+            settledAt, new Dictionary<string, int>(lotIds.Counters, StringComparer.Ordinal),
+            buffers.Values.Select(b => b.State).ToList(), operations.Values.Select(o => o.State).ToList(), demands.Values.Select(d => d.State).ToList(),
+            latestRows.Select(r => new LatestRowDto(r.Key, r.Value.Key, r.Value.Columns.Select(c => ToDto(c.Key, c.Value)).ToList())).ToList(),
+            new Dictionary<long, double>(plantedRepairs));
         return new DesignSnapshot(DesignEngine.EngineVersion, at, changeLog.Sequence, JsonSerializer.Serialize(state, SnapshotJson));
     }
 
@@ -85,7 +123,7 @@ internal sealed partial class DesignSimulation
         catch (JsonException) { throw new DesignSnapshotException("The snapshot state is not valid 3.0 snapshot JSON. Replay the plant from its start."); }
         var simulation = new DesignSimulation(design, end, snapshot.AtUtc, fresh: false);
         if (state.Design != simulation.DesignKey() || state.ChangeSequence != snapshot.ChangeSequence)
-            throw new DesignSnapshotException("The snapshot belongs to another design or another version of this design (its assets, failures, people, preventive plans, seed or start differ). Replay the plant from its start.");
+            throw new DesignSnapshotException("The snapshot belongs to another design or another version of this design (its assets, failures, people, preventive plans, buffers, operations, demand, seed or start differ). Replay the plant from its start.");
         simulation.Load(state);
         return simulation;
     }
@@ -114,6 +152,7 @@ internal sealed partial class DesignSimulation
             asset.LastCompletedWorkOrder = dto.LastCompletedWorkOrder;
             asset.PreventiveInProgress = dto.PreventiveInProgress;
             asset.ReturnState = dto.ReturnState;
+            asset.Hold = dto.Hold;
         }
         foreach (var dto in state.Failures)
         {
@@ -146,5 +185,13 @@ internal sealed partial class DesignSimulation
         reportedFormulas.UnionWith(state.ReportedFormulas);
         foreach (var (path, value) in state.LastGood) lastGood[path] = value;
         foreach (var pending in state.Events) events.Enqueue(pending.Event, new EventKey(pending.Ticks, pending.Priority, pending.Order));
+        settledAt = state.SettledAt;
+        lotIds.Counters = state.LotIds;
+        foreach (var buffer in state.Buffers) buffers[buffer.Id].State = buffer;
+        foreach (var operation in state.Operations) operations[operation.Id].State = operation;
+        foreach (var demand in state.Demand) demands[demand.Id].State = demand;
+        foreach (var row in state.LatestRows)
+            latestRows[row.Table] = new LatestRow { Key = row.Key, Columns = row.Columns.ToDictionary(c => c.Column, FromDto, StringComparer.Ordinal) };
+        foreach (var (number, minutes) in state.PlantedRepairs) plantedRepairs[number] = minutes;
     }
 }

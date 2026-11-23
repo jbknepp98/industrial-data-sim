@@ -70,14 +70,40 @@ still exact. 2.0 golden tests unchanged.
 
 <success-criteria>
 <automated-verification>
-- [ ] Build; `--filter "FullyQualifiedName~DesignProcess"`; full suite
+- [x] Build; `--filter "FullyQualifiedName~DesignProcess"`; full suite
 </automated-verification>
 <end-to-end-verification>
-- [ ] Plot (CSV) ladle_queue and slab_yard levels and the three areas' categories across a planted EAF outage: the cascade is visible in order with the right delays
-- [ ] Count heats per day (expect ~22-26 at ~55 min tap-to-tap) and coil tons per day consistent with heat tons and yield
-- [ ] 30-day steel run still under 15 s
+- [x] Plot (CSV) ladle_queue and slab_yard levels and the three areas' categories across a planted EAF outage: the cascade is visible in order with the right delays
+- [x] Count heats per day (expect ~22-26 at ~55 min tap-to-tap) and coil tons per day consistent with heat tons and yield
+- [x] 30-day steel run still under 15 s
 
 **Verification Agent Team** runs the items above and reports per item.
+
+Done (November 23, 2026): `DesignProcessTests` (16) and the full suite (1568) pass; 2.0
+golden hashes unchanged. Cascade CSV (`FLOWSIM_DESIGN_DUMP=<dir>`, test
+`PlantedEafOutageCascadesDownstreamInOrderAndRecoversInOrder`, file
+`steel-cascade.csv`, one row a minute): with a planted 16-hour EAF hydraulics repair on
+day 10, the ladle queue empties and CC1 starves at +2.5 h (turnaround at +2.8 h), the
+slab yard runs dry and RHF1 starves at +12.1 h, RM1 at +12.3 h, FM1 at +12.8 h;
+recovery: EAF back at +16.3 h, CC1 casting at +17.7 h, RHF1 at +19.9 h (slab yard back
+at its 300 t low mark), FM1 at +20.1 h. Heats: 24.5 a day, clean tap-to-tap 55.1 min,
+about 150 t each; coil 3,485 t a day from 3,680 t tapped (99.5% x 97.5% x 97.7%), 152
+coils a day of 20-26 t. Mass balance: every buffer balances exactly; per-operation
+yields exact; per area within 0.5%. A 30-day steel run takes about 0.4 s.
+Deviations, with reasons: the format gains optional buffer `low`/`high` marks (the
+plan's "low and high marks" had no fields), operation `lotSize` (continuous lots needed
+a size) and `orders { demand, changeover { on?, state, duration } }` (the dispatcher's
+changeover had no field), and `buffer("x").nextLot` (a ladle furnace must take one heat,
+not a fixed tonnage); `dispatch` and `profile` generators write their target rows and
+operations follow them through `latest()`, which now reads the rows the engine writes
+(no engine special case); order arrivals are a Poisson process per UTC day from
+`demand:<id>:<date>`, so no stream position is saved; lots are inserted when complete;
+operations without a lot prefix pass their input lots through (genealogy coil -> slab
+-> heat); the steel fixture was rebalanced (pacing rates read their input buffers,
+scrap and coil are unlimited source and sink, caster yield 97.5%, smaller slab yard,
+starved and blocked states added, buffer-level transitions removed because the engine
+now starves and blocks exactly); `DesignRunOptions.PlantedFailures` is the test hook
+and Phase 5's story mechanism; snapshot engine version 2.
 </end-to-end-verification>
 </success-criteria>
 

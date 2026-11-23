@@ -126,7 +126,20 @@ public sealed record DesignAsset(
 /// A store of one material between assets. Upstream assets (<see cref="From"/>) fill it,
 /// downstream assets (<see cref="To"/>) draw from it; an empty buffer starves, a full one blocks.
 /// </summary>
-public sealed record DesignBuffer(string Id, string Material, double Capacity, double Initial, IReadOnlyList<string> From, IReadOnlyList<string> To);
+public sealed record DesignBuffer(string Id, string Material, double Capacity, double Initial, IReadOnlyList<string> From, IReadOnlyList<string> To)
+{
+    /// <summary>
+    /// The low mark (optional field <c>low</c>, default 10% of capacity, above 0): a
+    /// continuous consumer the engine starved restarts when the level is back at or above it.
+    /// </summary>
+    public double Low { get; init; }
+
+    /// <summary>
+    /// The high mark (optional field <c>high</c>, default 90% of capacity, below capacity):
+    /// a continuous producer the engine blocked restarts when the level is back at or below it.
+    /// </summary>
+    public double High { get; init; }
+}
 
 /// <summary>How an operation turns inputs into outputs over time.</summary>
 public enum OperationMode { Batch, Continuous, Discrete }
@@ -153,7 +166,33 @@ public sealed record DesignOperation(
     FormulaText? Cycle,
     IReadOnlyList<DesignPhase> Phases,
     string? LotPrefix,
-    string? RecipeFrom);
+    string? RecipeFrom)
+{
+    /// <summary>
+    /// Continuous operations only (optional field <c>lotSize</c>): the quantity of the
+    /// first produced material per lot; a new lot starts each time it is reached. Without
+    /// it a continuous operation makes one lot per run (start to stop).
+    /// </summary>
+    public FormulaText? LotSize { get; init; }
+
+    /// <summary>The orders the operation works (optional field <c>orders</c>); null when it makes to stock.</summary>
+    public DesignOrderIntake? Orders { get; init; }
+}
+
+/// <summary>
+/// An operation works the orders of an <c>orders</c> demand generator, earliest due
+/// first, crediting what it makes of the ordered material to the current order.
+/// </summary>
+/// <param name="Demand">The demand generator (kind orders) whose orders it works.</param>
+/// <param name="Changeover">Setup between orders that differ, or null for none.</param>
+public sealed record DesignOrderIntake(string Demand, DesignChangeover? Changeover);
+
+/// <summary>
+/// Setup before an order whose <see cref="On"/> field (a key of the demand's fields, such
+/// as a grade; the ordered material when null) differs from the previous order's: the
+/// asset is held in <see cref="State"/> for <see cref="Duration"/>, then returns to work.
+/// </summary>
+public sealed record DesignChangeover(string? On, string State, FormulaText Duration);
 
 /// <summary>Kind of demand generator: customer orders, dispatch calls, a load profile, or calendar entries.</summary>
 public enum DemandKind { Orders, Dispatch, Profile, Calendar }

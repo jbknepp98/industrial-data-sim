@@ -13,8 +13,9 @@ public sealed record DesignStateSegment(string Asset, DateTimeOffset Start, Date
 /// running hours (drawn from the mode's own stream), was detected and repaired.
 /// <see cref="LeadHours"/> is the length of its warning ramp (the longest symptom lead; 0 without symptoms).
 /// </summary>
+/// <param name="Planted">The caller planted it (<see cref="DesignRunOptions.PlantedFailures"/>); its run hours are 0 and the mode's clock was not redrawn.</param>
 public sealed record DesignFailureRecord(long Number, string Failure, string Asset, double RunHoursToFailure, DateTimeOffset FailedUtc,
-    DateTimeOffset? DetectedUtc, DateTimeOffset? RepairedUtc, string DowntimeId, string? WorkOrderId, double LeadHours);
+    DateTimeOffset? DetectedUtc, DateTimeOffset? RepairedUtc, string DowntimeId, string? WorkOrderId, double LeadHours, bool Planted = false);
 
 /// <summary>
 /// The warning fraction (<c>failure.warning</c>) of one failure mode over [Start, End),
@@ -38,6 +39,65 @@ public sealed record DesignWarningSegment(string Failure, string Asset, DateTime
 /// and the event fields formulas read as <c>event.*</c> (durations as TimeSpan).
 /// </summary>
 public sealed record DesignOccurrence(DateTimeOffset Utc, string Kind, string Target, string? Detail, IReadOnlyDictionary<string, object?> Fields);
+
+/// <summary>
+/// A buffer's level over [Start, End), moving linearly from <see cref="From"/> to
+/// <see cref="To"/> (continuous flows are constant between events; batch steps start a
+/// new segment). Signals read it through <see cref="DesignRun.BufferLevelAt"/>.
+/// </summary>
+public sealed record DesignBufferSegment(string Buffer, DateTimeOffset Start, DateTimeOffset End, double From, double To)
+{
+    /// <summary>The level at an instant inside the segment.</summary>
+    public double At(DateTimeOffset utc) =>
+        End <= Start ? To : From + (To - From) * Math.Clamp((utc - Start).TotalSeconds / (End - Start).TotalSeconds, 0, 1);
+}
+
+/// <summary>One phase of a batch over the wall-clock time it actually took (a pause stretches it).</summary>
+public sealed record DesignPhaseSpan(string Phase, DateTimeOffset Start, DateTimeOffset End);
+
+/// <summary>
+/// One finished batch, cycle or continuous run: its number (1, 2, 3 ... per operation),
+/// output lot (the last lot of a continuous run), main input lot, order, wall-clock span,
+/// amounts by material and, for a batch with phases, the phases' spans.
+/// </summary>
+public sealed record DesignOperationRecord(string Operation, string Asset, int Number, string? Lot, string? InputLot, string? Order,
+    DateTimeOffset Start, DateTimeOffset End, IReadOnlyDictionary<string, double> Consumed, IReadOnlyDictionary<string, double> Produced,
+    IReadOnlyList<DesignPhaseSpan> Phases);
+
+/// <summary>A lot a parent contributed to, with the quantity of the parent used.</summary>
+public sealed record DesignLotParent(string Lot, double Quantity);
+
+/// <summary>A complete lot: what made it, how much, when, from which parent lots and for which order.</summary>
+public sealed record DesignLotRecord(string Lot, string Material, string Operation, string Asset, double Quantity,
+    DateTimeOffset Start, DateTimeOffset End, IReadOnlyList<DesignLotParent> Parents, string? Order);
+
+/// <summary>An order of an orders generator: who worked it, when, and how much of it was made (Completed null while open).</summary>
+public sealed record DesignOrderRecord(string Demand, string Order, string Material, double Quantity, DateTimeOffset Arrived, DateTimeOffset? Due,
+    string? Operation, DateTimeOffset? Started, DateTimeOffset? Completed, double Produced);
+
+/// <summary>One firing of a demand generator: its sequence, quantity, due time and the key of the row it wrote.</summary>
+public sealed record DesignDemandRecord(string Demand, DateTimeOffset Utc, long Sequence, double Quantity, DateTimeOffset? Due, string Key);
+
+/// <summary>What an operation consumed and produced of a material since the plant start.</summary>
+public sealed record DesignMaterialTotal(string Operation, string Material, double Consumed, double Produced);
+
+/// <summary>A buffer's mass balance since the plant start: initial + in - out = final.</summary>
+public sealed record DesignBufferTotal(string Buffer, double Initial, double In, double Out, double Final);
+
+/// <summary>
+/// A failure the caller plants at an instant (a test hook, and the mechanism Phase 5
+/// stories use): the mode fails then whatever its running hours say, unless it is already
+/// failed or its asset is out of service (reported as design.engine.planted_failure_skipped).
+/// <paramref name="RepairMinutes"/> fixes the repair time instead of drawing the mode's mttr.
+/// </summary>
+public sealed record DesignPlantedFailure(string Failure, DateTimeOffset AtUtc, double? RepairMinutes = null);
+
+/// <summary>Optional inputs of a run.</summary>
+public sealed record DesignRunOptions
+{
+    /// <summary>Failures to plant. A run from the plant start queues them; a run resumed from a snapshot already has them in its queue.</summary>
+    public IReadOnlyList<DesignPlantedFailure> PlantedFailures { get; init; } = [];
+}
 
 /// <summary>A run-time problem the engine recorded (once per formula), for example <c>design.formula.runtime</c>.</summary>
 public sealed record DesignRuntimeIssue(string Code, string Path, DateTimeOffset Utc, string Message);
@@ -68,6 +128,29 @@ public sealed record DesignRun(
     IReadOnlyList<DesignRuntimeIssue> Issues,
     DesignSnapshot? Snapshot)
 {
+    /// <summary>Buffer level history (segments open at the run's end end with it).</summary>
+    public IReadOnlyList<DesignBufferSegment> BufferSegments { get; init; } = [];
+    /// <summary>Finished batches, cycles and continuous runs, in the order they finished.</summary>
+    public IReadOnlyList<DesignOperationRecord> OperationRecords { get; init; } = [];
+    /// <summary>Complete lots, in the order they completed.</summary>
+    public IReadOnlyList<DesignLotRecord> Lots { get; init; } = [];
+    /// <summary>Orders completed during the run (in completion order), then orders still open at its end.</summary>
+    public IReadOnlyList<DesignOrderRecord> Orders { get; init; } = [];
+    /// <summary>Every firing of a demand generator.</summary>
+    public IReadOnlyList<DesignDemandRecord> DemandRecords { get; init; } = [];
+    /// <summary>Each operation's consumed and produced amounts by material since the plant start, at the run's end.</summary>
+    public IReadOnlyList<DesignMaterialTotal> MaterialTotals { get; init; } = [];
+    /// <summary>Each buffer's in, out and final level since the plant start, at the run's end.</summary>
+    public IReadOnlyList<DesignBufferTotal> BufferTotals { get; init; } = [];
+
+    /// <summary>A buffer's level at an instant from <see cref="BufferSegments"/>; NaN where no segment covers the instant.</summary>
+    public double BufferLevelAt(string buffer, DateTimeOffset utc)
+    {
+        foreach (var segment in BufferSegments)
+            if (segment.Buffer == buffer && segment.Start <= utc && utc < segment.End) return segment.At(utc);
+        return double.NaN;
+    }
+
     /// <summary>
     /// A failure mode's warning fraction (0..1) at an instant, from <see cref="Warnings"/>:
     /// 0 where no segment covers the instant.
@@ -86,14 +169,16 @@ public sealed class DesignSnapshotException(string message) : Exception(message)
 /// <summary>
 /// The 3.0 engine: runs a <see cref="PlantDesign"/> on one clock, deterministically.
 ///
-/// Phase 3 (this code): asset state machines (<c>when</c> conditions checked every
+/// Phase 3: asset state machines (<c>when</c> conditions checked every
 /// <see cref="DesignAsset.CheckEvery"/> and on every event touching the asset, <c>after</c>
 /// delays as timers), failure modes with one random stream each (time to failure in
 /// running hours), detection, corrective and preventive work orders, technician
 /// assignment by skill and shift, the core tables and snapshots.
-/// Phases 4-5 add operations, buffers, demand, rules, signals, quality and stories; until
-/// then buffer levels hold their initial values, <c>op.*</c> reads as no operation and
-/// signals, events and tables are not available to engine-time formulas.
+/// Phase 4: batch, discrete and continuous operations moving material through buffers
+/// (exact between events), starvation and blocking, lots and genealogy, demand generators
+/// and the order dispatcher with changeovers, and latest() over the rows the engine writes.
+/// Phase 5 adds rules, signals, quality and stories; until then signals and lookup() are
+/// not available to engine-time formulas.
 ///
 /// Reference: docs/plant-simulation.md, "3.0 engine".
 /// </summary>
@@ -104,7 +189,7 @@ public static class DesignEngine
     /// of another version is refused and the plant replays from its start. Separate from
     /// the 2.0 engine's <see cref="PlantEngine.EngineVersion"/>.
     /// </summary>
-    public const int EngineVersion = 1;
+    public const int EngineVersion = 2;
 
     /// <summary>
     /// Runs the design from its start, or from <paramref name="from"/>, to
@@ -114,7 +199,9 @@ public static class DesignEngine
     /// <exception cref="ArgumentException">The design was not loaded by <see cref="DesignLoader"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The end or snapshot time is outside the run.</exception>
     /// <exception cref="DesignSnapshotException">The snapshot is from another engine version or another design.</exception>
-    public static DesignRun Run(PlantDesign design, DateTimeOffset endUtc, DesignSnapshot? from = null, DateTimeOffset? snapshotAtUtc = null)
+    /// <exception cref="ArgumentException">A planted failure names no failure mode, or is given with a snapshot.</exception>
+    public static DesignRun Run(PlantDesign design, DateTimeOffset endUtc, DesignSnapshot? from = null, DateTimeOffset? snapshotAtUtc = null,
+        DesignRunOptions? options = null)
     {
         if (design.Formulas is null)
             throw new ArgumentException("The design has no compiled formulas. Load it with DesignLoader.Load; the engine runs only validated designs.", nameof(design));
@@ -123,7 +210,13 @@ public static class DesignEngine
         if (endUtc <= start) throw new ArgumentOutOfRangeException(nameof(endUtc), "End the run after the snapshot time.");
         if (snapshotAtUtc is { } at && (at <= start || at >= endUtc))
             throw new ArgumentOutOfRangeException(nameof(snapshotAtUtc), "Capture a snapshot strictly between the run's start and end.");
-        var simulation = from is null ? new DesignSimulation(design, endUtc) : DesignSimulation.Restore(design, endUtc, from);
+        var planted = options?.PlantedFailures ?? [];
+        foreach (var failure in planted)
+            if (design.Failures.All(f => f.Id != failure.Failure))
+                throw new ArgumentException($"Planted failure '{failure.Failure}' is not a failure mode of the design. Plant one of: {string.Join(", ", design.Failures.Select(f => f.Id))}.", nameof(options));
+        if (planted.Count > 0 && from is not null)
+            throw new ArgumentException("Plant failures in the run from the plant start; a run resumed from a snapshot already has them queued.", nameof(options));
+        var simulation = from is null ? new DesignSimulation(design, endUtc) { Planted = planted } : DesignSimulation.Restore(design, endUtc, from);
         return simulation.Execute(snapshotAtUtc);
     }
 }
@@ -132,7 +225,9 @@ public static class DesignEngine
 /// One run of a design. Split over several files by concern: this file has the clock,
 /// the event loop and the formula context; DesignAssets.cs the state machines;
 /// DesignMaintenance.cs failures and work orders; DesignCoreRows.cs the core-table rows;
-/// DesignSnapshot.cs capture and restore.
+/// DesignBuffers.cs buffers, starvation and blocking; DesignOperations.cs batch, discrete
+/// and continuous operations; DesignLots.cs lots and genealogy; DesignDemand.cs demand,
+/// orders and changeovers; DesignSnapshot.cs capture and restore.
 /// </summary>
 internal sealed partial class DesignSimulation : IFormulaContext
 {
@@ -158,7 +253,7 @@ internal sealed partial class DesignSimulation : IFormulaContext
     private readonly Dictionary<string, FailureRuntime> failureModes = new(StringComparer.Ordinal);
     private readonly List<TechnicianRuntime> technicians;
     private readonly Dictionary<string, PreventiveRuntime> preventive = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, double> bufferLevels = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, double> plantedRepairs = new();
     private List<WorkOrderRuntime> openWorkOrders = [];
     private long failureCount;
 
@@ -167,6 +262,9 @@ internal sealed partial class DesignSimulation : IFormulaContext
     private readonly List<DesignWarningSegment> warnings = [];
     private readonly List<DesignOccurrence> occurrences = [];
     private readonly List<DesignRuntimeIssue> issues = [];
+
+    /// <summary>Failures planted by the caller (queued by <see cref="Begin"/> only).</summary>
+    public IReadOnlyList<DesignPlantedFailure> Planted { get; init; } = [];
 
     // The evaluation in progress (see Evaluate): its random bucket and instance.
     private long evaluationBucket;
@@ -201,7 +299,9 @@ internal sealed partial class DesignSimulation : IFormulaContext
             while (first < design.StartUtc) first = first.AddDays(1);
             preventive[plan.Id] = new PreventiveRuntime(plan, first);
         }
-        foreach (var buffer in design.Buffers) bufferLevels[buffer.Id] = buffer.Initial;
+        BuildProcess();
+        BuildDemand();
+        settledAt = start;
     }
 
     public DesignRun Execute(DateTimeOffset? snapshotAt)
@@ -222,9 +322,15 @@ internal sealed partial class DesignSimulation : IFormulaContext
             if (next >= end.UtcTicks) break;
             events.TryDequeue(out var pending, out var key);
             now = new DateTimeOffset(key.Ticks, TimeSpan.Zero);
+            Settle();
             Handle(pending!);
+            FlushBuffers();
         }
         now = end;
+        Settle();
+        foreach (var buffer in buffers.Values)
+            if (end > buffer.State.SegmentStart)
+                bufferSegments.Add(new(buffer.Definition.Id, buffer.State.SegmentStart, end, buffer.State.SegmentFrom, buffer.State.Level));
         // Open segments end with the run; no row changes (the rows stay open for the next run).
         foreach (var asset in assets.Values)
         {
@@ -234,16 +340,33 @@ internal sealed partial class DesignSimulation : IFormulaContext
         return new DesignRun(design, runStart, end, changeLog.Changes,
             segments.OrderBy(s => s.Start).ThenBy(s => s.Asset, StringComparer.Ordinal).ToList(),
             failures.ToList(), warnings.OrderBy(w => w.Start).ThenBy(w => w.Failure, StringComparer.Ordinal).ToList(),
-            occurrences, issues, snapshot);
+            occurrences, issues, snapshot)
+        {
+            BufferSegments = bufferSegments.OrderBy(s => s.Start).ThenBy(s => s.Buffer, StringComparer.Ordinal).ToList(),
+            OperationRecords = operationRecords,
+            Lots = lotRecords,
+            Orders = orderRecords.Concat(demands.Values.SelectMany(d => d.State.Open).Select(o => o.ToRecord(null))).ToList(),
+            DemandRecords = demandRecords,
+            MaterialTotals = operations.Values.SelectMany(o => o.State.TotalConsumed.Keys.Union(o.State.TotalProduced.Keys).Order(StringComparer.Ordinal)
+                .Select(m => new DesignMaterialTotal(o.Definition.Id, m, o.State.TotalConsumed.GetValueOrDefault(m), o.State.TotalProduced.GetValueOrDefault(m)))).ToList(),
+            BufferTotals = buffers.Values.Select(b => new DesignBufferTotal(b.Definition.Id, b.Definition.Initial, b.State.TotalIn, b.State.TotalOut, b.State.Level)).ToList()
+        };
     }
 
-    /// <summary>The first instant of a run from the plant start: reference rows, initial states, failure clocks and checks.</summary>
+    /// <summary>The first instant of a run from the plant start: reference rows, planted failures, initial states (which start operations), failure clocks and checks.</summary>
     private void Begin()
     {
         WriteReferenceRows();
         foreach (var failure in failureModes.Values)
             failure.Remaining = failure.Drawn = failure.Random.Exponential(failure.Definition.MtbfHours);
+        foreach (var planted in Planted.Where(p => p.AtUtc >= design.StartUtc).OrderBy(p => p.AtUtc))
+        {
+            var failure = failureModes[planted.Failure];
+            At(planted.AtUtc, new DesignEvent(DesignEventKind.PlantedFailure, Asset: failure.Definition.Asset, Target: failure.Definition.Id,
+                Minutes: planted.RepairMinutes is { } minutes && minutes > 0 ? minutes : 0));
+        }
         foreach (var asset in assets.Values) EnterInitialState(asset);
+        FlushBuffers();
     }
 
     private long NextTicks() => events.TryPeek(out _, out var key) ? key.Ticks : long.MaxValue;
@@ -261,6 +384,12 @@ internal sealed partial class DesignSimulation : IFormulaContext
             case DesignEventKind.WorkOrderStart: StartWork(OpenWorkOrder(e.Target!)); break;
             case DesignEventKind.WorkOrderComplete: CompleteWork(OpenWorkOrder(e.Target!)); break;
             case DesignEventKind.PreventiveDue: PreventiveDue(preventive[e.Target!], e.Index); break;
+            case DesignEventKind.OperationEnd: BatchEnd(operations[e.Target!], e.Version); break;
+            case DesignEventKind.OperationBoundary: Boundary(operations[e.Target!], e.Version); break;
+            case DesignEventKind.BufferWatch: Watch(buffers[e.Target!]); break;
+            case DesignEventKind.ChangeoverDone: ChangeoverDone(operations[e.Target!], e.Version); break;
+            case DesignEventKind.DemandDue: DemandDue(demands[e.Target!]); break;
+            case DesignEventKind.PlantedFailure: PlantedFailure(assets[e.Asset!], failureModes[e.Target!], e.Minutes); break;
             default: throw new InvalidOperationException("Unknown design engine event.");
         }
     }
@@ -296,11 +425,21 @@ internal sealed partial class DesignSimulation : IFormulaContext
                 Calendar(plan.NextDue, EventKey.CalendarOrder(DesignEventOrder.PreventiveGroup, ((long)planIndex << 24) + plan.DueIndex, 0),
                     new DesignEvent(DesignEventKind.PreventiveDue, Target: plan.Definition.Id, Index: plan.DueIndex));
         }
+        ScheduleDemandDay(dayStart, dayIndex);
     }
 
-    /// <summary>Writes a row change at the current instant.</summary>
-    private void Record(string table, string key, string operation, Dictionary<string, object?> columns) =>
+    /// <summary>Writes a row change at the current instant (and keeps the table's latest row for latest()).</summary>
+    private void Record(string table, string key, string operation, Dictionary<string, object?> columns)
+    {
         changeLog.Add(now, table, key, operation, columns);
+        TrackLatest(table, key, operation, columns);
+    }
+
+    /// <summary>Records an engine issue once per code and path.</summary>
+    private void ReportOnce(string code, string path, string message)
+    {
+        if (reportedFormulas.Add(code + "|" + path)) issues.Add(new DesignRuntimeIssue(code, path, now, message));
+    }
 
     /// <summary>
     /// Records something rules can react to. Phase 5 matches each occurrence against the
@@ -363,11 +502,7 @@ internal sealed partial class DesignSimulation : IFormulaContext
 
     FormulaValue? IFormulaContext.PreviousSignal(string tag) => null;
 
-    // Phase 4 replaces this with live buffer levels; until then every buffer holds its initial level.
-    double IFormulaContext.BufferLevel(string buffer) => bufferLevels.GetValueOrDefault(buffer);
-
-    // Phase 4 runs operations; until then no asset has one (op.active and op.done are false).
-    FormulaOperationStatus IFormulaContext.Operation(string asset) => FormulaOperationStatus.Idle;
+    // BufferLevel and BufferNextLot: DesignBuffers.cs. Operation: DesignOperations.cs.
 
     FormulaFailureStatus IFormulaContext.Failure(string asset, string? failure)
     {
@@ -389,11 +524,10 @@ internal sealed partial class DesignSimulation : IFormulaContext
     // Stories run in Phase 5.
     FormulaStoryStatus IFormulaContext.Story(string story) => new(false, 0);
 
-    // Phase 5 supplies the triggering event and the row of a rule.
-    FormulaValue IFormulaContext.EventField(string field, string? argument) => FormulaValue.Fail("No triggering event in this context.");
+    // EventField (demand fields now; rules in Phase 5) and Latest: DesignDemand.cs.
+    // Phase 5 supplies the row of a rule and lookup() over its tables.
     FormulaValue IFormulaContext.Row(string column) => FormulaValue.Fail("No table row in this context.");
     FormulaValue? IFormulaContext.Lookup(string table, FormulaValue key, string column) => null;
-    FormulaValue? IFormulaContext.Latest(string table, string column) => null;
 
     string IFormulaContext.NextId(string prefix) => formulaIds.Next(prefix);
 
