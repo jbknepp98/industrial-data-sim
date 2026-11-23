@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IndustrialDataSim.Core.Plant.Shared;
 
 namespace IndustrialDataSim.Core.Plant;
 
@@ -73,8 +74,7 @@ public static class PlantEngine
     // exactly their original order.
     private const int DemandGroup = 0, ShiftGroup = 1, PreventiveGroup = 2, IncidentGroup = 3, DispatchGroup = 4, CertificationGroup = 5;
 
-    private static long CalendarOrder(int group, long major, long minor) =>
-        long.MinValue + ((long)group << 58) + (major << 20) + minor;
+    private static long CalendarOrder(int group, long major, long minor) => EventKey.CalendarOrder(group, major, minor);
 
     private enum Kind
     {
@@ -256,18 +256,18 @@ public static class PlantEngine
     {
         private readonly PlantModel model;
         private readonly DateTimeOffset end;
-        private readonly PriorityQueue<Event, (long Ticks, int Priority, long Order)> events = new();
-        private long eventOrder, changeSequence, failureCount;
+        private readonly PriorityQueue<Event, EventKey> events = new();
+        private long eventOrder, failureCount;
+        private readonly ChangeLog changeLog = new();
         private DateTimeOffset now;
         private readonly DateTimeOffset runStart;
         private readonly PlantRunBase? runBase;
-        private readonly List<PlantRecordChange> changes = [];
         private readonly List<PlantLineSegment> segments = [];
         private readonly List<(long Number, PlantFailure Failure)> failures = [];
         private readonly Dictionary<string, LineRuntime> lines;
         private readonly List<TechnicianRuntime> technicians;
         private List<Ticket> openTickets = [];
-        private Dictionary<string, int> counters = new(StringComparer.Ordinal);
+        private readonly IdAllocator ids = new();
         private readonly Dictionary<string, PlantSku> skus;
         private readonly PlantRandom failureDraws, minorDraws;
         private double stock;
@@ -364,7 +364,7 @@ public static class PlantEngine
         private void Load(StateDto state)
         {
             eventOrder = state.EventOrder;
-            changeSequence = state.ChangeSequence;
+            changeLog.Sequence = state.ChangeSequence;
             failureCount = state.FailureCount;
             stock = state.Stock;
             calendarUntil = state.CalendarUntil;
@@ -372,7 +372,7 @@ public static class PlantEngine
             preventiveDueIndex = state.PreventiveDueIndex;
             failureDraws.State = state.FailureDraws;
             minorDraws.State = state.MinorDraws;
-            counters = new Dictionary<string, int>(state.Counters, StringComparer.Ordinal);
+            ids.Counters = state.Counters;
             openTickets = state.OpenTickets;
             var ticketsById = openTickets.ToDictionary(t => t.Id, StringComparer.Ordinal);
             foreach (var dto in state.Lines)
@@ -424,15 +424,15 @@ public static class PlantEngine
                 waitingLots = new Dictionary<string, WaitingLot>(state.WaitingLots!, StringComparer.Ordinal);
             }
             foreach (var failure in state.Failures) failures.Add((failure.Number, failure.Failure));
-            foreach (var pending in state.Events) events.Enqueue(pending.Event, (pending.Ticks, pending.Priority, pending.Order));
+            foreach (var pending in state.Events) events.Enqueue(pending.Event, new EventKey(pending.Ticks, pending.Priority, pending.Order));
         }
 
         private PlantSnapshot Capture(DateTimeOffset at)
         {
             var state = new StateDto(
-                eventOrder, changeSequence, failureCount, stock, calendarUntil,
+                eventOrder, changeLog.Sequence, failureCount, stock, calendarUntil,
                 (DateTime[])preventiveNextDue.Clone(), (int[])preventiveDueIndex.Clone(), failureDraws.State, minorDraws.State,
-                new Dictionary<string, int>(counters, StringComparer.Ordinal),
+                new Dictionary<string, int>(ids.Counters, StringComparer.Ordinal),
                 lines.Values.Select(l => new LineDto(l.Line.Id, l.State, l.StateStart, l.Sku, l.Reason, l.Unit, l.Current, l.Queue,
                     l.Version, l.RunningSince, l.Rate, l.Reject, l.HoursToFailure, l.HoursToMinorStop, l.PlantedFailures.ToList(),
                     l.PendingPreventive?.Id, l.ChangeoverDowntime, l.GoodTotal, l.RejectTotal, l.CurrentBatch, l.SegmentBatch,
@@ -452,7 +452,7 @@ public static class PlantEngine
                 gated ? pendingBatches.Values.OrderBy(b => b.Id, StringComparer.Ordinal).ToList() : null,
                 gated ? new Dictionary<string, int>(unreleased, StringComparer.Ordinal) : null,
                 gated ? new Dictionary<string, WaitingLot>(waitingLots, StringComparer.Ordinal) : null);
-            return new PlantSnapshot(EngineVersion, at, changeSequence, JsonSerializer.Serialize(state, SnapshotJson));
+            return new PlantSnapshot(EngineVersion, at, changeLog.Sequence, JsonSerializer.Serialize(state, SnapshotJson));
         }
 
         public PlantRunResult Execute(DateTimeOffset? snapshotAt)
@@ -495,7 +495,7 @@ public static class PlantEngine
             }
             now = end;
             foreach (var runtime in lines.Values) CloseSegment(runtime);
-            var run = new PlantRun(model, runStart, end, changes, segments.OrderBy(s => s.Start).ThenBy(s => s.Line, StringComparer.Ordinal).ToList(),
+            var run = new PlantRun(model, runStart, end, changeLog.Changes, segments.OrderBy(s => s.Start).ThenBy(s => s.Line, StringComparer.Ordinal).ToList(),
                 failures.Select(f => f.Failure).ToList()) { Base = runBase };
             return new PlantRunResult(run, snapshot);
         }
@@ -576,27 +576,15 @@ public static class PlantEngine
         /// Schedules a dynamic event. Event times round up to whole seconds, so
         /// every record timestamp is a tidy second and never earlier than its cause.
         /// </summary>
-        private void At(DateTimeOffset when, int priority, Event e) => events.Enqueue(e, (WholeSecondTicks(when), priority, eventOrder++));
+        private void At(DateTimeOffset when, int priority, Event e) => events.Enqueue(e, new EventKey(EventKey.WholeSecondTicks(when), priority, eventOrder++));
 
-        private void Calendar(DateTimeOffset when, int priority, long order, Event e) => events.Enqueue(e, (WholeSecondTicks(when), priority, order));
+        private void Calendar(DateTimeOffset when, int priority, long order, Event e) => events.Enqueue(e, new EventKey(EventKey.WholeSecondTicks(when), priority, order));
 
-        private static long WholeSecondTicks(DateTimeOffset when)
-        {
-            long ticks = when.UtcTicks;
-            long remainder = ticks % TimeSpan.TicksPerSecond;
-            if (remainder != 0) ticks += TimeSpan.TicksPerSecond - remainder;
-            return ticks;
-        }
-
-        private string NextId(string prefix)
-        {
-            counters[prefix] = counters.GetValueOrDefault(prefix) + 1;
-            return FormattableString.Invariant($"{prefix}-{counters[prefix]:000000}");
-        }
+        private string NextId(string prefix) => ids.Next(prefix);
 
         private void Record(string table, string key, string operation, Dictionary<string, object?> columns)
         {
-            changes.Add(new(++changeSequence, now, table, key, operation, columns));
+            changeLog.Add(now, table, key, operation, columns);
             if (table == "inventorytransactions" && operation == "insert") stock += System.Convert.ToDouble(columns["quantity_cases"]);
         }
 

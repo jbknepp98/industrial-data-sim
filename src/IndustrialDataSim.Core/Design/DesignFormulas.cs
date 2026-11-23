@@ -56,12 +56,17 @@ internal static class DesignFormulas
             SelfAsset = asset
         };
 
+        // Identities (the key of random draws and formula state) are built from ids where
+        // the owner has one, so adding an asset, failure mode or plan before another one
+        // never changes the other's draws. Other fields use their JSON path.
         foreach (var asset in design.Assets)
-            foreach (var transition in asset.Transitions)
+            for (int i = 0; i < asset.Transitions.Count; i++)
             {
+                var transition = asset.Transitions[i];
                 var scope = AssetScope(asset.Id, "a transition");
-                if (transition.When is { } when) Add(when, scope, FormulaExpectation.Condition("a transition condition (when)"));
-                if (transition.After is { } after) Add(after, scope, FormulaExpectation.DurationOf("a transition delay (after)"));
+                string identity = $"asset:{asset.Id}.transitions[{i}]";
+                if (transition.When is { } when) Add(when, scope, FormulaExpectation.Condition("a transition condition (when)"), identity + ".when");
+                if (transition.After is { } after) Add(after, scope, FormulaExpectation.DurationOf("a transition delay (after)"), identity + ".after");
             }
 
         foreach (var operation in design.Operations)
@@ -97,14 +102,17 @@ internal static class DesignFormulas
 
         foreach (var failure in design.Failures)
         {
-            Add(failure.Mttr, AssetScope(failure.Asset, "a repair time"), FormulaExpectation.DurationOf("a repair time (mttr)"));
-            foreach (var symptom in failure.Symptoms)
+            Add(failure.Mttr, AssetScope(failure.Asset, "a repair time"), FormulaExpectation.DurationOf("a repair time (mttr)"), $"failure:{failure.Id}.mttr");
+            foreach (var (symptom, index) in failure.Symptoms.Select((s, n) => (s, n)))
             {
                 var signal = catalog.Signals[symptom.Signal];
                 Add(symptom.Change, AssetScope(failure.Asset, "a symptom") with { Failure = failure.Id },
-                    FormulaExpectation.NumberIn(signal.Unit, "a symptom change (added to the signal)"));
+                    FormulaExpectation.NumberIn(signal.Unit, "a symptom change (added to the signal)"), $"failure:{failure.Id}.symptoms[{index}].change");
             }
         }
+
+        foreach (var plan in design.Maintenance.Preventive)
+            Add(plan.Duration, AssetScope(plan.Asset, "a preventive work duration"), FormulaExpectation.DurationOf("a preventive work duration"), $"preventive:{plan.Id}.duration");
 
         foreach (var rule in design.Rules)
         {

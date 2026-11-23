@@ -68,7 +68,7 @@ public static class DesignLoader
 internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset anchor)
 {
     private static readonly string[] TopLevel = ["kind", "schemaVersion", "simulation", "seed", "backfill", "site", "units", "materials", "areas",
-        "assets", "buffers", "operations", "demand", "people", "failures", "tables", "rules", "signals", "quality", "stories", "kpis"];
+        "assets", "buffers", "operations", "demand", "people", "maintenance", "failures", "tables", "rules", "signals", "quality", "stories", "kpis"];
 
     private string? tablePrefix;
     private TimeSpan backfill = TimeSpan.FromDays(1);
@@ -105,6 +105,7 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
         CheckBufferConnections(buffers, operations);
         var demand = Demand(root, materials, tables);
         var failures = Failures(root, assets, people, signals);
+        var maintenance = Maintenance(root, assets, people);
         var quality = Quality(root, tables);
         var stories = Stories(root, assets, signals, failures, operations, materials);
         var references = new EventReferences(assets, operations, failures, materials, demand, quality, stories);
@@ -119,7 +120,7 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
         if (read.Errors.ErrorCount > 0 || simulation is null || tablePrefix is null) return null;
         var start = new DateTimeOffset(anchor.UtcTicks - backfill.Ticks - (anchor.UtcTicks - backfill.Ticks) % TimeSpan.TicksPerMinute, TimeSpan.Zero);
         return new PlantDesign(simulation, tablePrefix, seed, backfill, start, anchor, site, units, materials, areas, assets, buffers, operations,
-            demand, people, failures, tables, rules, signals, quality, stories, kpis);
+            demand, people, failures, tables, rules, signals, quality, stories, kpis) { Maintenance = maintenance };
     }
 
     private DesignSite Site(JsonElement root)
@@ -177,7 +178,7 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
     {
         var assets = read.List(root, "assets", "$", 1, DesignLoader.MaximumAssets, (item, path) =>
         {
-            read.Check(item, path, "id", "area", "name", "type", "parent", "states", "initialState", "transitions", "attributes");
+            read.Check(item, path, "id", "area", "name", "type", "parent", "states", "initialState", "transitions", "attributes", "checkEvery");
             string? id = read.Text(item, "id", path);
             if (id is not null && !AssetId().IsMatch(id))
             {
@@ -214,8 +215,11 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
                 int priority = DesignReaders.Has(transition, "priority") ? read.Integer(transition, "priority", transitionPath, 0, 100) : 0;
                 return new DesignTransition(from, to, read.OptionalFormula(transition, "when", transitionPath), read.OptionalFormula(transition, "after", transitionPath), priority);
             });
+            var checkEvery = DesignReaders.Has(item, "checkEvery")
+                ? read.Duration(item, "checkEvery", path, DesignAsset.MinimumCheckEvery, DesignAsset.MaximumCheckEvery, "design.asset.invalid_check_every")
+                : DesignAsset.DefaultCheckEvery;
             return new DesignAsset(id ?? "", area, read.Text(item, "name", path) ?? "", read.Text(item, "type", path) ?? "",
-                read.OptionalText(item, "parent", path), states, initial, transitions, Attributes(item, path));
+                read.OptionalText(item, "parent", path), states, initial, transitions, Attributes(item, path)) { CheckEvery = checkEvery };
         });
         read.Unique(assets.Select(a => a.Id), "$.assets", "asset id");
         for (int i = 0; i < assets.Count; i++)
@@ -476,7 +480,7 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
                 read.Add("design.failure.unstaffed_skill", path + ".skill", "No person has this skill, so the repair could never start. Give the skill to someone under people.people.");
             string category = read.Text(item, "category", path) ?? "";
             if (category.Length > 0 && category != "unplanned")
-                read.Add("design.failure.invalid_category", path + ".category", "Use \"unplanned\". Planned work is scheduled through demand or rules, not failures.");
+                read.Add("design.failure.invalid_category", path + ".category", "Use \"unplanned\". Planned work is scheduled through maintenance.preventive, demand or rules, not failures.");
             var symptoms = read.List(item, "symptoms", path, 0, 6, (symptom, symptomPath) =>
             {
                 read.Check(symptom, symptomPath, "signal", "change", "leadHours");
@@ -491,6 +495,47 @@ internal sealed partial class DesignParser(DesignReaders read, DateTimeOffset an
         }, optional: true);
         read.Unique(failures.Select(f => f.Id), "$.failures", "failure id");
         return failures;
+    }
+
+    /// <summary>
+    /// The optional maintenance section: preventive work an asset gets on a fixed
+    /// calendar. Each plan names its asset, the skill the work needs (someone must have
+    /// it) and, optionally, the maintenance or down state the asset is held in meanwhile.
+    /// </summary>
+    private DesignMaintenance Maintenance(JsonElement root, IReadOnlyList<DesignAsset> assets, DesignPeople people)
+    {
+        if (!DesignReaders.Has(root, "maintenance")) return DesignMaintenance.None;
+        if (read.Object(root, "maintenance", "$", "design.object_required", "Supply maintenance as an object with a preventive list, or leave it out.") is not { } section)
+            return DesignMaintenance.None;
+        const string sectionPath = "$.maintenance";
+        read.Check(section, sectionPath, "preventive");
+        var preventive = read.List(section, "preventive", sectionPath, 0, 60, (item, path) =>
+        {
+            read.Check(item, path, "id", "asset", "name", "every", "startHour", "duration", "skill", "state");
+            string asset = read.Text(item, "asset", path) ?? "";
+            var owner = assets.FirstOrDefault(a => a.Id == asset);
+            if (asset.Length > 0 && owner is null)
+                read.Add("design.maintenance.unknown_asset", path + ".asset", "Reference an asset id declared under assets.");
+            string skill = read.Text(item, "skill", path) ?? "";
+            if (skill.Length > 0 && people.Skills.All(s => s.Id != skill))
+                read.Add("design.maintenance.unknown_skill", path + ".skill", "Reference a skill id declared under people.skills.");
+            else if (skill.Length > 0 && people.People.All(p => !p.Skills.Contains(skill)))
+                read.Add("design.maintenance.unstaffed_skill", path + ".skill", "No person has this skill, so the work could never start. Give the skill to someone under people.people.");
+            string? state = read.OptionalText(item, "state", path);
+            if (state is not null && owner is not null)
+            {
+                var declared = owner.States.FirstOrDefault(s => s.Id == state);
+                if (declared is null)
+                    read.Add("design.maintenance.unknown_state", path + ".state", "Reference one of the asset's state ids, or leave state out to use its first maintenance state.");
+                else if (declared.Category is not (StateCategory.Maintenance or StateCategory.Down))
+                    read.Add("design.maintenance.invalid_state", path + ".state", "Use a state with category maintenance or down: the asset is out of service while the work is done.");
+            }
+            return new DesignPreventive(read.Id(item, "id", path) ?? "", asset, read.Text(item, "name", path) ?? "",
+                read.Duration(item, "every", path, TimeSpan.FromHours(4), TimeSpan.FromDays(90), "design.maintenance.invalid_every"),
+                read.Integer(item, "startHour", path, 0, 23), read.Formula(item, "duration", path), skill, state);
+        }, optional: true);
+        read.Unique(preventive.Select(p => p.Id), sectionPath + ".preventive", "preventive plan id");
+        return new DesignMaintenance(preventive);
     }
 
     /// <summary>The columns of a domain or core table, or null when no such table exists.</summary>

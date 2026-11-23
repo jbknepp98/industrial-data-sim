@@ -87,14 +87,30 @@ byte-identical changes; snapshot at 10 random instants and resume equals the str
 
 <success-criteria>
 <automated-verification>
-- [ ] Build; `--filter "FullyQualifiedName~DesignEngineCore|PlantGoldenOutput"`; full suite
+- [x] Build; `--filter "FullyQualifiedName~DesignEngineCore|PlantGoldenOutput"`; full suite
 </automated-verification>
 <end-to-end-verification>
-- [ ] Dump the steel run's downtime and work orders for one week to CSV and check by eye: plausible counts, repair times and technicians by shift
-- [ ] Time a 30-day steel run: under 10 s on the Mac
-- [ ] Regression: 2.0 golden hashes unchanged
+- [x] Dump the steel run's downtime and work orders for one week to CSV and check by eye: plausible counts, repair times and technicians by shift
+- [x] Time a 30-day steel run: under 10 s on the Mac
+- [x] Regression: 2.0 golden hashes unchanged
 
 **Verification Agent Team** runs the items above and reports per item.
+
+Done (November 23, 2026): golden guard first (13 cases, its own commit), then the
+pure-move extraction (`Core/Plant/Shared`: `EventKey`, `ChangeLog`, `IdAllocator`) with
+the hashes unchanged. `DesignEngineCoreTests` (18) and the full suite (1552) pass. One
+week of downtime and work orders dumped with `FLOWSIM_DESIGN_DUMP=<dir>` (test
+`DumpSteelWeekToCsvWhenAsked`): 10 downtimes in the first week (3 unplanned), repairs
+38-241 minutes, night instrumentation trips waiting for the day crew, preventive work
+queuing behind one busy mechanic. A 30-day steel run takes about 0.4 s.
+Deviations, with reasons: the format gains an optional asset `checkEvery` (the plan's
+"set by the design" interval had no field) and an optional `maintenance.preventive`
+section (the plan's preventive work had no source in the format); runtime classes live
+in `DesignEngineState.cs` (`DesignState` is already the model's state record); the
+`Timer` event kind is the periodic condition check; formula identities of transitions,
+mttr, symptoms and preventive durations are built from ids instead of JSON paths so
+adding a failure mode cannot move another's draws; `FormulaFuzzTests` runs in a
+non-parallel collection (its 50 ms limit tripped under the extra CPU load).
 </end-to-end-verification>
 </success-criteria>
 

@@ -37,9 +37,11 @@ the AI in the interview. Plants described on this page keep the 2.0 engine. The
 design format, its core tables and every loader error code are documented in
 [plant-design-format.md](plant-design-format.md); the first hand-written design is
 [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json).
-Status (phases 1-2 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
+Status (phases 1-3 of `docs/11232026_any-plant-design-engine/plan.md`): the format,
 its loader and the formula language exist (every formula is compiled when a design
-loads); nothing runs a design yet.
+loads), and the 3.0 engine runs a design's assets, failures and maintenance (see
+[3.0 engine](#30-engine) at the end of this page). Operations, buffers, demand,
+rules, signals, quality and stories follow in phases 4-5; nothing hosts a design yet.
 
 ## Commands
 
@@ -1150,3 +1152,128 @@ attachment id instead of copying them. Error codes: `design_store.not_found`,
 `.invalid_input`, `.invalid_json`, `.too_large`, `.invalid_status`,
 `.duplicate`, `.based_on_missing`, `.database_unreachable`,
 `.database_unconfigured`.
+
+## 3.0 engine
+
+`IndustrialDataSim.Core.Design.DesignEngine` runs a loaded plant design
+(`DesignLoader.Load`) on one clock: `DesignEngine.Run(design, endUtc, from?, snapshotAtUtc?)`
+returns a `DesignRun` with the row changes, each asset's state segments, the failure
+records, the warning ramps, the occurrences rules will react to, run-time formula
+issues and, when asked, a snapshot. It sits beside the 2.0 engine and shares only
+plumbing with it (`Core/Plant/Shared`: the event key and whole-second rounding, the
+change log, readable id allocation), moved out of `PlantEngine` without changing its
+output: `PlantGoldenOutputTests` hashes the change log and a tag grid of
+bluebird-bev and every available storyline on each base over 7 days, recorded before
+the move. Status: Phase 3 of the 3.0 plan (assets, failures, maintenance, core tables,
+snapshots). Until Phase 4, buffer levels hold their initial values and `op.*` reads as
+no operation; until Phase 5, formulas run by the engine cannot read signals, events or
+tables (a formula that does fails at run time and is reported once).
+
+### Events and their order
+
+Pending events are plain data (`DesignEvent`): `Transition` (an `after` delay
+elapsed), `FailureDue`, `FailureDetected`, `WorkOrderAssign`, `WorkOrderStart`,
+`WorkOrderComplete`, `ShiftStart`, `PreventiveDue` and `Timer` (an asset's periodic
+condition check). Event times round up to whole seconds. Events at the same instant
+run completions first, then failures and detections, then transitions, condition
+checks and work starting, then preventive plans, then assignment; within one level,
+in the order they were queued. Shift starts and preventive due dates are queued a day
+at a time as the clock reaches each day, with fixed calendar orders, so queuing them
+lazily cannot change the order.
+
+### Asset state machines
+
+Every asset starts in its `initialState`. A transition fires while the asset is in its
+`from` state when its trigger holds: `when` only, the condition is true at a check;
+`after` only, the delay (drawn when the state is entered) has elapsed; both, the delay
+has elapsed and then the condition is true. Conditions are checked every
+`checkEvery` (an optional asset field, 10s-15m, default 1m, aligned to the plant
+start) and on every event touching the asset (its failure, the detection, a work order
+starting or completing on it, an after delay). The highest `priority` wins, then the
+first declared. A new state holds at least until the next check or event. Each state
+is an `asset_states` row (inserted on entry, closed with its end and minutes) and a
+segment (`DesignStateSegment`: start, end, state, category, reason) that signals will
+read in Phase 5.
+
+### Failures
+
+Each failure mode has its own random stream (`failure:<id>`): its time to failure is
+drawn in **running hours** (exponential, mean `mtbf`) and counts down only while the
+asset's state category is `running`. Adding or removing a mode never moves another
+mode's draws; formula draws are keyed by ids (`failure:<id>.mttr`,
+`asset:<id>.transitions[n].after`, `preventive:<id>.duration`) and by the asset's own
+state-change count or the repair's number, so they do not shift either. When the hours
+are used up the asset fails:
+
+1. A `downtime_events` row (unplanned) opens. The design's own transition (for example
+   `melting -> down when failure.active`, priority 10) takes the asset down; if none
+   fires, the engine moves it to its first `down` state. While a failure is
+   unrepaired (or preventive work is in progress) no transition may enter a running
+   state.
+2. `detection` minutes later the downtime gets its `detected_utc` and a corrective
+   `work_orders` row (priority high) is created with its `work_order_status` history.
+3. Assignment (the 2.0 rule): corrective before preventive, then oldest, then id; a
+   free person who is on shift and has the skill, the one with the fewest completed
+   orders first. Work with nobody eligible waits for someone to finish or for the next
+   shift (a night trip needing a day-crew skill waits for the morning).
+4. The technician arrives 5-20 minutes later (`in_progress`; the asset's
+   `workOrder.started` becomes true) and repairs for the `mttr` formula's minutes.
+5. On completion the downtime closes, the failure is repaired, the next time to
+   failure is already drawn, and the design's transitions return the asset (for
+   example `repair -> idle when workOrder.completed`). If none fires and the asset is
+   still in a down or maintenance state, the engine returns it to the state it was in
+   before the failure.
+
+`failure.warning` is 1 - remaining running hours / lead hours (the longest symptom
+`leadHours`), clamped to 0..1, and 1 while the failure is unrepaired. The run records
+it as linear `DesignWarningSegment`s (only where it is above 0); `DesignRun.WarningAt`
+reads them, and symptom signals will in Phase 5.
+
+### Preventive work
+
+The optional `maintenance.preventive` section of a design lists plans (asset, `every`,
+`startHour`, `duration` formula, `skill`, optional hold `state`). When a plan is due a
+preventive work order (priority low) is created, unless the previous one is still open.
+When its technician arrives the asset is taken out of service: a planned downtime row
+opens and the asset moves to the hold state (its first maintenance state by default)
+until the work is done, then returns as after a repair. Preventive work on an asset
+with an unrepaired failure waits for the repair.
+
+### Core tables
+
+At the first instant the engine writes the reference rows (`assets`, `materials`,
+`people`, `skills`, `person_skills`); then `asset_states`, `downtime_events`,
+`work_orders` and `work_order_status` as things happen. Keys are readable
+(`WO-000001`, `DT-000001`, `AS-000001`, status rows `WO-000001-02`); `id()` in formulas
+gives `CO000001`. Table names in the change log are the core names; the plant's prefix
+is added when rows are stored (Phase 6). `lots` and `lot_genealogy` come with
+operations in Phase 4.
+
+### Snapshots
+
+`DesignSnapshot` (`DesignEngine.EngineVersion` 1, separate from 2.0's) holds the
+pending events with their ordering keys, every failure stream's position, the
+counters (change sequence, event order, failures, engine and formula ids), the
+formula state store (`previous`, `sumLast`), the last good value of duration
+formulas, which formulas already reported a run-time error, each asset's state
+machine and out-of-service episode, failure clocks and open warning segments, open
+work orders, technicians, preventive calendars and unrepaired failures. Resuming from a
+snapshot taken at any instant gives exactly the changes, segments, failures, warnings
+and occurrences of a straight run after it (tested at ten random instants). A snapshot
+of another engine version or another design (different seed, start, assets, failure
+modes, people or plans) is refused with `DesignSnapshotException`; the caller replays
+from the start.
+
+### Extension points for phases 4-5
+
+- New event kinds go in `DesignEventKind` with a priority in `DesignEventOrder`.
+- `IFormulaContext.BufferLevel` and `Operation` in `DesignEngine.cs` are where buffers
+  and operations plug in; leaving and entering `running` already pauses and resumes
+  failure clocks, so starvation and blocking need no extra failure logic.
+- `Emit` records `asset.state`, `failure.detected` and `failure.repaired` occurrences
+  with the event fields of the format; rules (Phase 5) match them at that point.
+- Signals read `DesignRun.Segments`, `Failures` and `Warnings` (pure data).
+
+A 30-day steel run takes about 0.4 s on the Mac (1,556 changes: 18 failures, 44 work
+orders of which 26 preventive, 44 downtimes, 532 state rows). `DesignEngineCoreTests`
+covers the behavior above.

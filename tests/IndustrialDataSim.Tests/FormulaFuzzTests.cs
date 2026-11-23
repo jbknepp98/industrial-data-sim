@@ -9,8 +9,11 @@ namespace IndustrialDataSim.Tests;
 /// A seeded fuzz of 20,000 formula strings: random characters, random token soup and
 /// mutations of valid formulas. Compiling must never throw, never take more than 50 ms
 /// and never allocate without bound; whatever compiles must also evaluate without
-/// throwing. The seed is fixed so a failure reproduces.
+/// throwing. The seed is fixed so a failure reproduces. It runs alone (not in parallel
+/// with other test classes) so the 50 ms limit measures compiling, not CPU contention
+/// from the engine tests running beside it.
 /// </summary>
+[Collection("Formula timing")]
 public class FormulaFuzzTests
 {
     private const int Cases = 20_000;
@@ -182,3 +185,7 @@ public class FormulaFuzzTests
         Assert.True(evaluated > 1000, $"Only {evaluated} cases evaluated ({compiled} compiled).");
     }
 }
+
+/// <summary>Runs <see cref="FormulaFuzzTests"/> after the parallel test classes, on its own.</summary>
+[CollectionDefinition("Formula timing", DisableParallelization = true)]
+public class FormulaTimingCollection;

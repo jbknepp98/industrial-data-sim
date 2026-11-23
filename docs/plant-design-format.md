@@ -8,10 +8,12 @@ the interview; people can write them by hand. 2.0 plant models (`kind: "plant"`,
 [plant-simulation.md](plant-simulation.md)) are a different format and keep the 2.0
 engine.
 
-Status: Phases 1-2 of [the 3.0 plan](11232026_any-plant-design-engine/plan.md). The
+Status: Phases 1-3 of [the 3.0 plan](11232026_any-plant-design-engine/plan.md). The
 format, its loader (`IndustrialDataSim.Core.Design.DesignLoader`) and the formula
 language (`IndustrialDataSim.Core.Formula`, see [Formulas](#formulas)) exist: every
-formula of a design is compiled when it loads. Nothing runs a design yet (Phases 3-5).
+formula of a design is compiled when it loads. The 3.0 engine runs assets, failures,
+maintenance and the core tables ([plant-simulation.md, "3.0 engine"](plant-simulation.md#30-engine));
+operations, buffers, demand, rules, signals, quality and stories run from Phases 4-5.
 
 Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-melt-cast-roll.json)
 (explained at the end).
@@ -68,6 +70,7 @@ Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-
 | `operations` | *optional*, 0–100, see Operations. | |
 | `demand` | *optional*, 0–20, see Demand. | |
 | `people` | `{ shifts, roles, skills, people }`, see People. | `design.people.required` |
+| `maintenance` | *optional* `{ preventive }`, see Maintenance. | |
 | `failures` | *optional*, 0–60, see Failures. | |
 | `tables` | `{ core?, domain? }`, see Tables. | `design.tables.required` |
 | `rules` | *optional*, 0–200, see Rules. | |
@@ -78,7 +81,7 @@ Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-
 
 ## Assets
 
-`{ id, area, name, type, parent?, states, initialState, transitions, attributes? }`
+`{ id, area, name, type, parent?, states, initialState, transitions, attributes?, checkEvery? }`
 
 - `area`: an area id (`design.asset.unknown_area`).
 - `type`: free text such as `electric_arc_furnace`, `crah_unit`, `bioreactor`. People and
@@ -95,7 +98,12 @@ Example: [examples/designs/steel-melt-cast-roll.json](../examples/designs/steel-
   state ids (`design.asset.unknown_state`) and differ (`design.asset.self_transition`).
   `when` is a condition formula, `after` a duration formula; at least one is required
   (`design.asset.transition_trigger_required`). `priority` 0–100 (default 0): the higher
-  wins when several fire at once.
+  wins when several fire at once, then the first declared. With both `when` and
+  `after`, the transition fires once the delay has elapsed and then the condition holds.
+- `checkEvery` *optional*: how often the engine checks the asset's `when` conditions,
+  `10s`–`15m`, default `1m` (`design.asset.invalid_check_every`). Conditions are also
+  checked on every event that touches the asset (its failure, the failure's
+  detection, a work order starting or completing on it).
 - `attributes` *optional*: up to 20 name-to-value entries, names 1–40 letters, digits or
   `_`; values finite numbers or text up to 200 (`design.asset.invalid_attribute`).
 
@@ -176,12 +184,39 @@ a row to `table` every `every`.
 - `skill`: a skill id (`design.failure.unknown_skill`) that at least one person has
   (`design.failure.unstaffed_skill`).
 - `category`: `"unplanned"` (`design.failure.invalid_category`); planned work comes
-  from demand or rules.
+  from `maintenance.preventive`, demand or rules.
 - `symptoms` *optional*: 0–6 `{ signal, change, leadHours 0.1–720 }`; `signal` is a tag
   (`design.failure.unknown_signal`); `change` is a formula over the warning fraction
   (0 at `leadHours` before the failure, 1 at the failure).
-- Each failure mode will have its **own random stream** (Phase 3), so adding a mode does
-  not shift the others.
+- Each failure mode has its **own random stream**, so adding a mode does not shift the
+  others. Time to failure is counted in **running hours**: it only runs down while
+  the asset's state category is `running`.
+- When a failure happens the asset's own transitions decide its down state (write
+  `<running state> -> <down state> when failure.active` with a high priority); when
+  none fires the engine uses the asset's first `down` state. While the failure is
+  unrepaired no transition may enter a `running` state. When the repair completes the
+  asset's transitions return it (`repair -> idle when workOrder.completed`); if none
+  fires the engine returns it to the state it was in before the failure.
+
+## Maintenance
+
+*optional* `{ preventive }`: planned work on a calendar. `preventive`: 0–60
+`{ id, asset, name, every, startHour, duration, skill, state? }`.
+
+- `asset` (`design.maintenance.unknown_asset`); `skill` a skill id
+  (`design.maintenance.unknown_skill`) that someone has (`design.maintenance.unstaffed_skill`).
+- `every` `4h`–`90d` (`design.maintenance.invalid_every`); `startHour` 0–23 UTC: first
+  due on the plant's first day at that hour (the next day when that is before the
+  start), then every `every`.
+- `duration`: the work's duration, a formula (plain numbers are minutes).
+- `state` *optional*: the state the asset is held in during the work, with category
+  `maintenance` or `down` (`design.maintenance.unknown_state`,
+  `design.maintenance.invalid_state`); default its first `maintenance` state, else its
+  first `down` state.
+
+A due plan creates a preventive work order unless the previous one is still open.
+When its technician arrives the asset leaves service (a planned downtime) until the
+work is done; work on an asset with an unrepaired failure waits for the repair.
 
 ## Tables
 
@@ -323,6 +358,7 @@ The loader compiles every formula once the rest of the design is valid
 | `demand[].due` | a duration after the row is written | globals |
 | `demand[].fields` | the column's type and unit | `event` (a `demand` event), `id()` |
 | `failures[].mttr` | a duration | the asset |
+| `maintenance.preventive[].duration` | a duration | the asset |
 | `failures[].symptoms[].change` | the symptom signal's unit (added to it) | the asset; `failure.warning` is this failure's |
 | `rules[].key` | the table key's type | `event`, `row`, `id()`; the event's asset when the pattern names one |
 | `rules[].set` | the column's type and unit | as `key` |
@@ -442,7 +478,7 @@ exponent when the symbol is not itself a unit (`cm3`).
 | `op.operation`, `op.material`, `op.lot` | the operation id, the material it makes, the output lot id |
 | `op.consumed("m")`, `op.produced("m")` | amount of a material consumed or produced so far in this batch or cycle |
 | `failure.active`, `failure.id`, `failure.warning` | the asset has an unrepaired failure; its id; 0 to 1 over a failure's lead time (in a symptom, this failure's) |
-| `workOrder.open`, `.started`, `.completed` | the asset's corrective work order exists, its repair has started, it is completed |
+| `workOrder.open`, `.started`, `.completed` | the work order of the asset's current out-of-service episode (the corrective order once the failure is detected, or preventive work in progress) exists, its work has started; after it completes, `.completed` (and `.started`) stay true until the next failure or preventive work begins |
 | `story("f3_bearing").active`, `.progress` | between the story's first and last event; 0 to 1 across them |
 | `time.now` | the instant (a timestamp) |
 | `time.hourOfDay`, `time.dayOfWeek` | UTC hour with fraction (13.5), ISO day Monday 1 to Sunday 7 (UTC, like shifts) |
@@ -506,10 +542,15 @@ All functions are deterministic. Arguments marked "text" must be written in quot
 ### Determinism and state
 
 - **Randomness** never depends on evaluation order. Each random call draws from its own
-  stream keyed by the design seed, the formula's identity (a signal's tag, otherwise
-  its JSON path), the call's position in the formula, the context's instance and the
-  time bucket the engine supplies (for a signal, its sample time). The same design,
-  seed and anchor give the same values on every run.
+  stream keyed by the design seed, the formula's identity, the call's position in the
+  formula, the context's instance and the time bucket the engine supplies (for a
+  signal, its sample time). The identity is built from ids where the owner has one
+  (`signal:<tag>`, `asset:<id>.transitions[n].when` and `.after`, `failure:<id>.mttr`,
+  `failure:<id>.symptoms[n].change`, `preventive:<id>.duration`), otherwise the JSON
+  path, so adding an asset or failure mode before another does not change its draws.
+  The engine draws a transition's delay with the asset's own state-change count as
+  instance, and a repair's time with the failure mode and the repair's number. The
+  same design, seed and anchor give the same values on every run.
 - **State**: `previous` and `sumLast` keep their memory in the engine's formula state
   store, keyed the same way, which the engine saves in snapshots so a resumed plant
   continues exactly. Evaluating a formula twice at the same instant gives the same result.
@@ -607,7 +648,8 @@ Sections: `design.site.*` (required, invalid_time_zone); `design.unit.*`
 (invalid_dimension, builtin_redeclared); `design.material.unknown_unit`; `design.area.*`
 (invalid_process, no_assets); `design.asset.*` (invalid_id, unknown_area, invalid_category,
 no_running_state, no_down_state, unknown_initial_state, unknown_state, self_transition,
-transition_trigger_required, unknown_parent, parent_cycle, invalid_attribute);
+transition_trigger_required, unknown_parent, parent_cycle, invalid_attribute,
+invalid_check_every);
 `design.buffer.*` (unknown_material, initial_over_capacity, unknown_asset, unconnected,
 material_mismatch); `design.operation.*` (unknown_asset, invalid_mode, unknown_state,
 unknown_material, unknown_buffer, buffer_material_mismatch, buffer_not_connected,
@@ -615,7 +657,8 @@ no_material_flow, duration_required, rate_required, cycle_required, field_not_fo
 invalid_lot_prefix, unknown_table); `design.demand.*` (invalid_kind, unknown_table,
 invalid_every, unknown_material, material_required, unknown_column); `design.people.*`
 (required, shift_coverage); `design.person.*` (unknown_role, unknown_shift,
-unknown_skill); `design.failure.*` (unknown_asset, unknown_skill, unstaffed_skill,
+unknown_skill); `design.maintenance.*` (unknown_asset, unknown_skill, unstaffed_skill,
+invalid_every, unknown_state, invalid_state); `design.failure.*` (unknown_asset, unknown_skill, unstaffed_skill,
 invalid_category, unknown_signal); `design.tables.required`; `design.table.*`
 (unknown_core_table, invalid_name, reserved_name, core_name, name_too_long, unknown_key,
 invalid_key_type); `design.column.*` (invalid_name, reserved_name, standard_column,
@@ -651,6 +694,9 @@ unknown_reference, type, unit, cycle, budget; runtime at run time).
   `customer_orders`, `quality_holds`, filled by seven rules (for example
   `operation.finished:eaf_heat` inserts a heat with tap weight, tap temperature,
   power-on minutes and energy).
+- **Preventive work**: a weekly EAF shutdown (about 6 hours), a caster segment check
+  every 4 days, an F1-F6 chock bearing inspection every 3 days and burner tuning on
+  the reheat furnace every 14 days.
 - **Failures**: EAF electrode-arm hydraulics (with a falling-pressure symptom), electrode
   break, LF roof leak, caster segment-6 bearing (rising bearing temperature), nozzle
   clogging, reheat burner trip, F3 work-roll chock bearing (rising vibration), mandrel

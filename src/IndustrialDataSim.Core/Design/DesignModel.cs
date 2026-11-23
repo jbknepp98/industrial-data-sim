@@ -51,6 +51,9 @@ public sealed record PlantDesign(
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public DesignFormulaSet? Formulas { get; init; }
+
+    /// <summary>Preventive work on a calendar (the optional <c>maintenance</c> section); empty when the design has none.</summary>
+    public DesignMaintenance Maintenance { get; init; } = DesignMaintenance.None;
 }
 
 /// <summary>The one site the plant represents. <paramref name="TimeZone"/> is an IANA id used for shift-local display.</summary>
@@ -101,7 +104,23 @@ public sealed record DesignAsset(
     IReadOnlyList<DesignState> States,
     string InitialState,
     IReadOnlyList<DesignTransition> Transitions,
-    IReadOnlyDictionary<string, object> Attributes);
+    IReadOnlyDictionary<string, object> Attributes)
+{
+    /// <summary>Shortest allowed <see cref="CheckEvery"/>.</summary>
+    public static readonly TimeSpan MinimumCheckEvery = TimeSpan.FromSeconds(10);
+    /// <summary>Longest allowed <see cref="CheckEvery"/>.</summary>
+    public static readonly TimeSpan MaximumCheckEvery = TimeSpan.FromMinutes(15);
+    /// <summary>The check interval when the design gives none.</summary>
+    public static readonly TimeSpan DefaultCheckEvery = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// How often the engine evaluates this asset's <c>when</c> conditions (optional field
+    /// <c>checkEvery</c>, 10s-15m, default 1m). Conditions are also evaluated on every
+    /// event that touches the asset (a failure, its detection, a work order starting or
+    /// finishing), so a condition can never be missed for longer than this interval.
+    /// </summary>
+    public TimeSpan CheckEvery { get; init; } = DefaultCheckEvery;
+}
 
 /// <summary>
 /// A store of one material between assets. Upstream assets (<see cref="From"/>) fill it,
@@ -186,6 +205,22 @@ public sealed record DesignFailure(
     int DetectionMinutes,
     IReadOnlyList<DesignSymptom> Symptoms,
     string Category);
+
+/// <summary>
+/// Preventive work on a calendar: first due on the plant's first day at
+/// <see cref="StartHour"/> UTC (the first such time at or after the plant start), then
+/// every <see cref="Every"/>. The work takes <see cref="Duration"/> minutes by someone
+/// with <see cref="Skill"/>; meanwhile the asset is held in <see cref="State"/> (its first
+/// maintenance-category state when null, else its first down state).
+/// </summary>
+public sealed record DesignPreventive(string Id, string Asset, string Name, TimeSpan Every, int StartHour, FormulaText Duration, string Skill, string? State);
+
+/// <summary>The optional maintenance section: preventive plans.</summary>
+public sealed record DesignMaintenance(IReadOnlyList<DesignPreventive> Preventive)
+{
+    /// <summary>No preventive work.</summary>
+    public static DesignMaintenance None { get; } = new([]);
+}
 
 /// <summary>Column type of a domain table.</summary>
 public enum ColumnType { Text, Number, Integer, Boolean, Timestamp }

@@ -645,7 +645,8 @@ public class FormulaTests(Xunit.Abstractions.ITestOutputHelper output)
         + design.Rules.Sum(r => 1 + r.Set.Count + (r.When is null ? 0 : 1))
         + design.Signals.Count
         + design.Quality.Sum(q => q.Parameters.Count + (q.OnFail is null ? 0 : 1))
-        + design.Kpis.Count;
+        + design.Kpis.Count
+        + design.Maintenance.Preventive.Count;
 
     [Fact]
     public void SteelFixtureCompilesEveryFormulaWithNoErrors()

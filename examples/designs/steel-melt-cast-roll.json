@@ -319,6 +319,14 @@
       { "id": "pmorgan", "name": "Priya Morgan", "role": "metallurgist", "shift": "a_crew", "skills": [] }
     ]
   },
+  "maintenance": {
+    "preventive": [
+      { "id": "eaf_weekly_shutdown", "asset": "EAF1", "name": "EAF weekly shutdown: electrodes, arm hydraulics, water panels", "every": "7d", "startHour": 14, "duration": "normal(6h, 30m)", "skill": "hydraulics", "state": "repair" },
+      { "id": "cc_segment_check", "asset": "CC1", "name": "Caster segment roll gap and bearing check", "every": "4d", "startHour": 15, "duration": "normal(2h, 15m)", "skill": "mechanical", "state": "repair" },
+      { "id": "fm1_chock_inspection", "asset": "FM1", "name": "F1-F6 work-roll chock bearing inspection", "every": "3d", "startHour": 16, "duration": "normal(90m, 15m)", "skill": "mechanical", "state": "repair" },
+      { "id": "rhf_burner_tuning", "asset": "RHF1", "name": "Reheat furnace burner tuning and flame scanner test", "every": "14d", "startHour": 13, "duration": "2h", "skill": "instrumentation" }
+    ]
+  },
   "failures": [
     {
       "id": "eaf_arm_hydraulics", "asset": "EAF1", "name": "Electrode arm hydraulic leak", "mtbf": 320, "mttr": "lognormal(95m, 30m)",
