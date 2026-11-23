@@ -88,15 +88,65 @@ public sealed class GageSettings
 /// <summary>The Gage model catalog as Pulse reports it to any authenticated client.</summary>
 public sealed record GageModelCatalog(IReadOnlyList<string> Handles, string? Default, bool? GageEntitled);
 
-/// <summary>One interview turn: everything the loop controls. The model handle comes from <see cref="GageSettings"/>.</summary>
+/// <summary>Whether a request asks the model to think before answering.</summary>
+public enum GageThinking
+{
+    /// <summary>No <c>thinking</c> field is sent; the model's own default applies.</summary>
+    Off,
+    /// <summary>Sends <c>thinking: {type: "adaptive"}</c>: the model decides when and how much to think.</summary>
+    Adaptive
+}
+
+/// <summary>
+/// The <c>tool_choice</c> to send. Null on the request means none is sent
+/// (the API then behaves as <see cref="Auto"/> when tools are present).
+/// </summary>
+public sealed record GageToolChoice
+{
+    private GageToolChoice(string? toolName) => ToolName = toolName;
+
+    /// <summary>The tool the model must call, or null for <c>auto</c>.</summary>
+    public string? ToolName { get; }
+
+    /// <summary><c>tool_choice: {type: "auto"}</c>: the model decides whether to call a tool.</summary>
+    public static GageToolChoice Auto { get; } = new((string?)null);
+
+    /// <summary><c>tool_choice: {type: "tool", name}</c>: the model must call this tool (a forced choice).</summary>
+    public static GageToolChoice Tool(string name) => new(name);
+
+    public bool IsForced => ToolName is not null;
+}
+
+/// <summary>One model call: everything the caller controls. The model handle comes from <see cref="GageSettings"/>.</summary>
 public sealed record GageMessageRequest(IReadOnlyList<MessageParam> Messages, int MaxTokens)
 {
     public string? System { get; init; }
     public IReadOnlyList<ToolUnion>? Tools { get; init; }
+    /// <summary>
+    /// Adaptive thinking is sent only when Pulse's Gage proxy accepted it in
+    /// the one-time probe; otherwise it is silently left out.
+    /// </summary>
+    public GageThinking Thinking { get; init; } = GageThinking.Off;
+    /// <summary>
+    /// Sent only when set. A forced choice is sent only when the probe showed
+    /// that the proxy and model honor it, and never together with thinking
+    /// (the API refuses forced tool use while thinking); otherwise it is
+    /// silently left out, which the API treats as <c>auto</c>.
+    /// </summary>
+    public GageToolChoice? ToolChoice { get; init; }
 }
 
 /// <summary>What <c>plant gage-check</c> reports after the full chain worked.</summary>
-public sealed record GageCheckResult(string Model, string? AnsweredBy, string Reply, long InputTokens, long OutputTokens, IReadOnlyList<string> AvailableModels);
+public sealed record GageCheckResult(string Model, string? AnsweredBy, string Reply, long InputTokens, long OutputTokens, IReadOnlyList<string> AvailableModels)
+{
+    /// <summary>Whether Pulse's Gage proxy accepted <c>thinking: adaptive</c>; null when the probe could not decide (for example Pulse throttled it).</summary>
+    public bool? ThinkingSupported { get; init; }
+    /// <summary>Whether a forced <c>tool_choice</c> reached the model and was honored; null when the probe could not decide.</summary>
+    public bool? ForcedToolChoiceSupported { get; init; }
+}
+
+/// <summary>The cached answer of the request-option probe. Null fields mean "not decided yet".</summary>
+public sealed record GageCapabilities(bool? ThinkingSupported, bool? ForcedToolChoiceSupported);
 
 /// <summary>
 /// Claude through the Pulse Gage proxy. Every failure becomes a
@@ -110,6 +160,16 @@ public sealed class GageClient : IDisposable
     private const int MaxReplyCharacters = 500;
     private static readonly TimeSpan PulseCallDeadline = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MessageTimeout = TimeSpan.FromMinutes(10);
+    /// <summary>
+    /// Design calls can ask for far more output than an interview turn, and a
+    /// streamed reply of that size can take longer than ten minutes to finish.
+    /// </summary>
+    private static readonly TimeSpan LongMessageTimeout = TimeSpan.FromMinutes(15);
+    internal const int LongMessageThreshold = 32000;
+    internal const string ProbeToolName = "probe_acknowledge";
+
+    private readonly SemaphoreSlim probing = new(1, 1);
+    private GageCapabilities capabilities = new(null, null);
 
     private readonly GageSettings settings;
     private readonly HttpClient http;
@@ -130,6 +190,8 @@ public sealed class GageClient : IDisposable
     }
 
     public string Model => settings.Model;
+    /// <summary>What the request-option probe found so far (null fields: not probed or undecided).</summary>
+    public GageCapabilities Capabilities => capabilities;
     internal Func<DateTimeOffset> UtcNow { get => tokens.UtcNow; set => tokens.UtcNow = value; }
 
     /// <summary>Runs the full chain: token, model catalog, then a one-sentence test message.</summary>
@@ -144,8 +206,77 @@ public sealed class GageClient : IDisposable
             throw new RuntimeFailure("gage.model_missing", $"The Gage handle '{settings.Model}' is not in Pulse's model catalog. Available handles: {ListHandles(catalog.Handles)}. Set FLOWSIM_GAGE_MODEL to one of them, or enable the model in Pulse → Gage → Providers.");
         var message = await CreateMessage(new GageMessageRequest(
             [new UserMessageParam("This is a connection test from the Flow Data Simulator. Reply with one short sentence.")], 60), stop);
-        return new GageCheckResult(settings.Model, AnsweredBy(message), ReplyText(message), message.Usage.InputTokens, message.Usage.OutputTokens, catalog.Handles);
+        // The chain works; now learn (once) which request options Pulse passes
+        // through. A probe that cannot decide does not fail the check.
+        var found = await ProbeOptions(throwUndecided: false, stop);
+        return new GageCheckResult(settings.Model, AnsweredBy(message), ReplyText(message), message.Usage.InputTokens, message.Usage.OutputTokens, catalog.Handles)
+        {
+            ThinkingSupported = found.ThinkingSupported,
+            ForcedToolChoiceSupported = found.ForcedToolChoiceSupported
+        };
     }
+
+    /// <summary>
+    /// Probes once per client whether Pulse's Gage proxy accepts
+    /// <c>thinking: adaptive</c> and a forced <c>tool_choice</c>, each with a
+    /// tiny separate request (the API refuses the two together, so one
+    /// combined probe could not tell them apart), and caches the answers.
+    ///
+    /// A probe decides "not supported" only when Pulse answers HTTP 400 or 422
+    /// (the request shape was refused), or, for the forced choice, when the
+    /// reply did not call the named tool (the proxy or model dropped it). Any
+    /// other failure (throttle, timeout, unreachable) leaves the answer
+    /// undecided so the next check or call probes again; with
+    /// <paramref name="throwUndecided"/> that failure is thrown, because the
+    /// caller's own call would most likely fail the same way.
+    /// </summary>
+    private async Task<GageCapabilities> ProbeOptions(bool throwUndecided, CancellationToken stop)
+    {
+        if (capabilities is { ThinkingSupported: not null, ForcedToolChoiceSupported: not null }) return capabilities;
+        await probing.WaitAsync(stop);
+        try
+        {
+            bool? thinking = capabilities.ThinkingSupported, forced = capabilities.ForcedToolChoiceSupported;
+            if (thinking is null)
+                thinking = await ProbeOne(new GageMessageRequest(
+                    [new UserMessageParam("Connection test from the Flow Data Simulator: reply with the single word ok.")], 256)
+                    { Thinking = GageThinking.Adaptive }, reply => true, throwUndecided, stop);
+            if (forced is null)
+                forced = await ProbeOne(new GageMessageRequest(
+                    [new UserMessageParam("Connection test from the Flow Data Simulator: call the tool.")], 128)
+                    { Tools = [ProbeTool()], ToolChoice = GageToolChoice.Tool(ProbeToolName) },
+                    reply => reply.Content.Any(block => block.TryPickToolUse(out var use) && use.Name == ProbeToolName), throwUndecided, stop);
+            capabilities = new GageCapabilities(thinking, forced);
+            return capabilities;
+        }
+        finally { probing.Release(); }
+    }
+
+    /// <summary>Sends one probe request exactly as asked (no option filtering) and classifies the answer.</summary>
+    private async Task<bool?> ProbeOne(GageMessageRequest request, Func<Message, bool> honored, bool throwUndecided, CancellationToken stop)
+    {
+        var call = GageRequestGuard.BeginCall();
+        try
+        {
+            var reply = await Send(request, BuildRawParameters(request), call, stop);
+            return honored(reply);
+        }
+        catch (RuntimeFailure) when (call.Rejection?.Status is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+        {
+            return false;
+        }
+        catch (RuntimeFailure) when (!throwUndecided)
+        {
+            return null;
+        }
+    }
+
+    private static Tool ProbeTool() => new()
+    {
+        Name = ProbeToolName,
+        Description = "Acknowledges the connection test. Takes no input.",
+        InputSchema = new InputSchema { Properties = new Dictionary<string, JsonElement>(), Required = [] }
+    };
 
     /// <summary>Reads <c>GET /api/gage/models</c>. Any authenticated Pulse client may call it.</summary>
     public async Task<GageModelCatalog> ListModels(CancellationToken stop = default)
@@ -168,17 +299,36 @@ public sealed class GageClient : IDisposable
     /// <summary>
     /// One Messages API call through the proxy, streamed so long replies are
     /// not cut off by intermediate timeouts, and returned as the complete
-    /// message. Always sends max_tokens (the proxy only fills a default), never
-    /// a forced tool_choice, and no prefill: the upstream model may be older
-    /// than the current Claude family.
+    /// message. Always sends max_tokens (the proxy only fills a default) and
+    /// no prefill: the upstream model may be older than the current Claude
+    /// family. Thinking and tool_choice are sent only when the request sets
+    /// them and the one-time probe showed Pulse passes them through (the
+    /// probe runs here first if <see cref="Check"/> has not run it).
     /// </summary>
     public async Task<Message> CreateMessage(GageMessageRequest request, CancellationToken stop = default)
+    {
+        Validate(request);
+        if (NeedsProbe(request)) await ProbeOptions(throwUndecided: true, stop);
+        var call = GageRequestGuard.BeginCall();
+        return await Send(request, BuildParameters(request), call, stop);
+    }
+
+    private static void Validate(GageMessageRequest request)
     {
         if (request.MaxTokens is < 1 or > 128000)
             throw new RuntimeFailure("gage.invalid_request", "MaxTokens must be from 1 through 128000. The interview loop always sets it explicitly.");
         if (request.Messages.Count == 0)
             throw new RuntimeFailure("gage.invalid_request", "A Gage message request needs at least one message.");
-        var call = GageRequestGuard.BeginCall();
+        if (request.ToolChoice?.ToolName is { } name && !(request.Tools ?? []).Any(tool => tool.TryPickTool(out var t) && t.Name == name))
+            throw new RuntimeFailure("gage.invalid_request", $"ToolChoice names the tool '{GageClient.Sanitize(name, 64)}', which is not in the request's Tools. Add the tool to Tools or choose GageToolChoice.Auto.");
+    }
+
+    private bool NeedsProbe(GageMessageRequest request) =>
+        (request.Thinking == GageThinking.Adaptive && capabilities.ThinkingSupported is null) ||
+        (request.ToolChoice is { IsForced: true } && capabilities.ForcedToolChoiceSupported is null);
+
+    private async Task<Message> Send(GageMessageRequest request, MessageCreateParams parameters, GageCall call, CancellationToken stop)
+    {
         try
         {
             string token;
@@ -187,27 +337,48 @@ public sealed class GageClient : IDisposable
                 deadline.CancelAfter(PulseCallDeadline);
                 token = await Token(deadline.Token);
             }
-            var client = new AnthropicClient(SdkOptions(token));
-            return await client.Messages.CreateStreaming(BuildParameters(request), stop).Aggregate();
+            var client = new AnthropicClient(SdkOptions(token, TimeoutFor(request.MaxTokens)));
+            return await client.Messages.CreateStreaming(parameters, stop).Aggregate();
         }
         catch (Exception error) when (error is not RuntimeFailure) { throw Translate(error, call, stop, "the message request"); }
     }
 
+    /// <summary>The SDK's per-call timeout: 15 minutes above 32000 output tokens, 10 minutes otherwise.</summary>
+    internal static TimeSpan TimeoutFor(int maxTokens) => maxTokens > LongMessageThreshold ? LongMessageTimeout : MessageTimeout;
+
+    /// <summary>
+    /// The parameters actually sent: the request's options filtered by what
+    /// the probe found. Unknown support (no probe yet) sends the option as
+    /// asked; CreateMessage probes first, so that only happens in tests.
+    /// </summary>
     internal MessageCreateParams BuildParameters(GageMessageRequest request)
+    {
+        bool thinking = request.Thinking == GageThinking.Adaptive && capabilities.ThinkingSupported != false;
+        var choice = request.ToolChoice;
+        if (choice is { IsForced: true } && (capabilities.ForcedToolChoiceSupported == false || thinking))
+            choice = null; // dropped silently; without tool_choice the API behaves as auto
+        return BuildRawParameters(request with { Thinking = thinking ? GageThinking.Adaptive : GageThinking.Off, ToolChoice = choice });
+    }
+
+    /// <summary>The request exactly as asked: each optional field only when set.</summary>
+    private MessageCreateParams BuildRawParameters(GageMessageRequest request)
     {
         var parameters = new MessageCreateParams { Model = settings.Model, MaxTokens = request.MaxTokens, Messages = request.Messages.ToList() };
         if (request.System is not null) parameters = parameters with { System = request.System };
         if (request.Tools is { Count: > 0 }) parameters = parameters with { Tools = request.Tools.ToList() };
+        if (request.Thinking == GageThinking.Adaptive) parameters = parameters with { Thinking = new ThinkingConfigAdaptive() };
+        if (request.ToolChoice is { } choice)
+            parameters = parameters with { ToolChoice = choice.ToolName is { } name ? new ToolChoiceTool { Name = name } : new ToolChoiceAuto() };
         return parameters;
     }
 
-    private ClientOptions SdkOptions(string token) => new()
+    private ClientOptions SdkOptions(string token, TimeSpan timeout) => new()
     {
         BaseUrl = new Uri(settings.Pulse, "api/gage/proxy").ToString(),
         AuthToken = token,
         HttpClient = http,
         MaxRetries = 0,
-        Timeout = MessageTimeout,
+        Timeout = timeout,
         OpenTelemetry = false,
     };
 
@@ -349,6 +520,7 @@ public sealed class GageClient : IDisposable
     public void Dispose()
     {
         tokens.Invalidate();
+        probing.Dispose();
         http.Dispose();
     }
 }

@@ -14,7 +14,7 @@ namespace IndustrialDataSim.Tests;
 /// The live check runs only when FLOWSIM_TEST_GAGE=1 and the TIMEBASE_* Pulse
 /// client settings are in the environment.
 /// </summary>
-public class GageClientTests
+public class GageClientTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private const string Secret = "PRIVATE_SECRET_VALUE";
 
@@ -32,6 +32,14 @@ public class GageClientTests
         public string Catalog = """{"models":[{"handle":"anthropic/claude","displayName":"Claude","wire":0},{"handle":"openai/gpt","displayName":"GPT","wire":1}],"default":"anthropic/claude","pulseLicense":{"state":0,"gageEntitled":true}}""";
         public Func<HttpResponseMessage>? CatalogFailure, MessageFailure;
         public bool Unreachable;
+        /// <summary>Answer HTTP 400 to any request carrying "thinking" (an older proxy or model).</summary>
+        public bool RefuseThinking;
+        /// <summary>Answer HTTP 400 to a forced tool_choice (Claude Opus 5.5 refuses forced tool use).</summary>
+        public bool RefuseForcedToolChoice;
+        /// <summary>Accept a forced tool_choice but ignore it (a proxy that drops the field).</summary>
+        public bool IgnoreToolChoice;
+        /// <summary>Answer HTTP 429 to the probes only.</summary>
+        public bool ThrottleProbes;
         public readonly List<HttpRequestMessage> Requests = new();
         public readonly List<string> MessageBodies = new();
 
@@ -56,11 +64,35 @@ public class GageClientTests
             if (path == "/api/gage/proxy/v1/messages")
             {
                 MessageCalls++;
-                MessageBodies.Add(await request.Content!.ReadAsStringAsync(stop));
-                return MessageFailure?.Invoke() ?? new(HttpStatusCode.OK) { Content = new StringContent(Stream, Encoding.UTF8, "text/event-stream") };
+                string body = await request.Content!.ReadAsStringAsync(stop);
+                MessageBodies.Add(body);
+                if (MessageFailure?.Invoke() is { } failure) return failure;
+                var json = JsonNode.Parse(body)!.AsObject();
+                bool probe = body.Contains("Connection test from the Flow Data Simulator:");
+                if (probe && ThrottleProbes) return Json(HttpStatusCode.TooManyRequests, """{"detail":"Weekly token limit reached."}""");
+                if (json.ContainsKey("thinking") && RefuseThinking)
+                    return Json(HttpStatusCode.BadRequest, """{"type":"error","error":{"type":"invalid_request_error","message":"thinking: Extra inputs are not permitted"}}""");
+                if (json["tool_choice"]?["type"]?.GetValue<string>() == "tool")
+                {
+                    if (RefuseForcedToolChoice)
+                        return Json(HttpStatusCode.BadRequest, """{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."}}""");
+                    if (!IgnoreToolChoice) return EventStream(ToolUseStream(json["tool_choice"]!["name"]!.GetValue<string>()));
+                }
+                return EventStream(Stream);
             }
             return new(HttpStatusCode.NotFound);
         }
+
+        private static HttpResponseMessage EventStream(string events) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(events, Encoding.UTF8, "text/event-stream") };
+
+        private static string ToolUseStream(string tool) =>
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":30,\"output_tokens\":1}}}\n\n" +
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"" + tool + "\",\"input\":{}}}\n\n" +
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n" +
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\n" +
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
         private const string Stream =
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":21,\"output_tokens\":1}}}\n\n" +
@@ -101,8 +133,144 @@ public class GageClientTests
         Assert.Equal(21, result.InputTokens);
         Assert.Equal(7, result.OutputTokens);
         Assert.Equal(["anthropic/claude", "openai/gpt"], result.AvailableModels);
-        Assert.Equal([1, 1, 1], new[] { pulse.Tokens, pulse.CatalogReads, pulse.MessageCalls });
+        // The test message plus the two one-time option probes.
+        Assert.Equal([1, 1, 3], new[] { pulse.Tokens, pulse.CatalogReads, pulse.MessageCalls });
+        Assert.True(result.ThinkingSupported);
+        Assert.True(result.ForcedToolChoiceSupported);
     }
+
+    // ---------------- request options: thinking, tool_choice, probe, timeout ----------------
+
+    private static Tool NamedTool(string name) => new()
+    {
+        Name = name, Description = "A test tool.",
+        InputSchema = new InputSchema { Properties = new Dictionary<string, JsonElement>(), Required = [] }
+    };
+
+    private static GageMessageRequest DesignRequest(GageThinking thinking, GageToolChoice? choice) =>
+        new([new UserMessageParam("design")], 64000) { Tools = [NamedTool("submit_stage")], Thinking = thinking, ToolChoice = choice };
+
+    [Fact]
+    public async Task OptionsAreLeftOutWhenNotSet()
+    {
+        var pulse = new FakePulse();
+        using var gage = new GageClient(Settings(), pulse);
+        await gage.CreateMessage(new GageMessageRequest([new UserMessageParam("hello")], 900) { Tools = [NamedTool("submit_stage")] });
+        var body = JsonNode.Parse(Assert.Single(pulse.MessageBodies))!.AsObject();
+        Assert.False(body.ContainsKey("thinking"));
+        Assert.False(body.ContainsKey("tool_choice"));
+        Assert.Null(gage.Capabilities.ThinkingSupported); // no option asked, so no probe was sent
+    }
+
+    [Fact]
+    public async Task AcceptedOptionsAreSentAfterTheProbe()
+    {
+        var pulse = new FakePulse();
+        using var gage = new GageClient(Settings(), pulse);
+        await gage.Check();
+        await gage.CreateMessage(DesignRequest(GageThinking.Adaptive, GageToolChoice.Auto));
+        await gage.CreateMessage(DesignRequest(GageThinking.Off, GageToolChoice.Tool("submit_stage")));
+        Assert.Equal(5, pulse.MessageCalls); // check, two probes, two calls: the probe is not repeated
+
+        var thinking = JsonNode.Parse(pulse.MessageBodies[3])!.AsObject();
+        Assert.Equal("adaptive", (string?)thinking["thinking"]!["type"]);
+        Assert.Equal("auto", (string?)thinking["tool_choice"]!["type"]);
+        var forced = JsonNode.Parse(pulse.MessageBodies[4])!.AsObject();
+        Assert.False(forced.ContainsKey("thinking"));
+        Assert.Equal("tool", (string?)forced["tool_choice"]!["type"]);
+        Assert.Equal("submit_stage", (string?)forced["tool_choice"]!["name"]);
+    }
+
+    [Fact]
+    public async Task RefusedOptionsAreDroppedSilentlyAfterANegativeProbe()
+    {
+        var pulse = new FakePulse { RefuseThinking = true, RefuseForcedToolChoice = true };
+        using var gage = new GageClient(Settings(), pulse);
+        var check = await gage.Check();
+        Assert.False(check.ThinkingSupported);
+        Assert.False(check.ForcedToolChoiceSupported);
+
+        var reply = await gage.CreateMessage(DesignRequest(GageThinking.Adaptive, GageToolChoice.Tool("submit_stage")));
+        Assert.True(reply.Content.Single().TryPickText(out var text));
+        Assert.Equal("I can hear you clearly.", text!.Text);
+        var body = JsonNode.Parse(pulse.MessageBodies.Last())!.AsObject();
+        Assert.False(body.ContainsKey("thinking"));
+        Assert.False(body.ContainsKey("tool_choice"));
+        Assert.Equal(4, pulse.MessageCalls);
+    }
+
+    [Fact]
+    public async Task AProxyThatIgnoresAForcedChoiceCountsAsUnsupported()
+    {
+        var pulse = new FakePulse { IgnoreToolChoice = true };
+        using var gage = new GageClient(Settings(), pulse);
+        var check = await gage.Check();
+        Assert.True(check.ThinkingSupported);
+        Assert.False(check.ForcedToolChoiceSupported);
+    }
+
+    [Fact]
+    public async Task AForcedChoiceIsNeverSentTogetherWithThinking()
+    {
+        var pulse = new FakePulse();
+        using var gage = new GageClient(Settings(), pulse);
+        await gage.Check();
+        await gage.CreateMessage(DesignRequest(GageThinking.Adaptive, GageToolChoice.Tool("submit_stage")));
+        var body = JsonNode.Parse(pulse.MessageBodies.Last())!.AsObject();
+        Assert.Equal("adaptive", (string?)body["thinking"]!["type"]);
+        Assert.False(body.ContainsKey("tool_choice"));
+    }
+
+    [Fact]
+    public async Task CreateMessageProbesOnceWhenCheckHasNotRun()
+    {
+        var pulse = new FakePulse { RefuseThinking = true };
+        using var gage = new GageClient(Settings(), pulse);
+        await gage.CreateMessage(DesignRequest(GageThinking.Adaptive, null));
+        await gage.CreateMessage(DesignRequest(GageThinking.Adaptive, null));
+        Assert.Equal(4, pulse.MessageCalls); // two probes, then two calls
+        Assert.All(pulse.MessageBodies.Skip(2), body => Assert.False(JsonNode.Parse(body)!.AsObject().ContainsKey("thinking")));
+        Assert.Equal(new GageCapabilities(false, true), gage.Capabilities);
+    }
+
+    [Fact]
+    public async Task AnUndecidedProbeDoesNotFailTheCheckAndIsRetried()
+    {
+        var pulse = new FakePulse { ThrottleProbes = true };
+        using var gage = new GageClient(Settings(), pulse);
+        var check = await gage.Check();
+        Assert.Null(check.ThinkingSupported);
+        Assert.Null(check.ForcedToolChoiceSupported);
+
+        // A call that needs the answer explains the probe's failure instead of guessing.
+        var failure = await Assert.ThrowsAsync<RuntimeFailure>(() => gage.CreateMessage(DesignRequest(GageThinking.Adaptive, null)));
+        Assert.Equal("gage.throttled", failure.Error.Code);
+        AssertNothingSecret(failure.Message);
+
+        pulse.ThrottleProbes = false;
+        await gage.CreateMessage(DesignRequest(GageThinking.Adaptive, null));
+        Assert.Equal(new GageCapabilities(true, true), gage.Capabilities);
+    }
+
+    [Fact]
+    public async Task ForcedChoiceMustNameARequestTool()
+    {
+        using var gage = new GageClient(Settings(), new FakePulse());
+        var failure = await Assert.ThrowsAsync<RuntimeFailure>(() => gage.CreateMessage(DesignRequest(GageThinking.Off, GageToolChoice.Tool("missing_tool"))));
+        Assert.Equal("gage.invalid_request", failure.Error.Code);
+        Assert.Contains("'missing_tool'", failure.Message);
+    }
+
+    private static string BlockKind(ContentBlock block) =>
+        block.TryPickToolUse(out _) ? "tool_use" : block.TryPickThinking(out _) ? "thinking" : block.TryPickText(out _) ? "text" : "other";
+
+    [Theory]
+    [InlineData(16000, 10)]
+    [InlineData(32000, 10)]
+    [InlineData(32001, 15)]
+    [InlineData(128000, 15)]
+    public void LongCallsGetAFifteenMinuteTimeout(int maxTokens, int minutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutes), GageClient.TimeoutFor(maxTokens));
 
     [Fact]
     public async Task MessageRequestSendsHandleMaxTokensAndPulseTokenOnly()
@@ -331,5 +499,26 @@ public class GageClientTests
         Assert.Contains(result.Model, result.AvailableModels);
         Assert.False(string.IsNullOrWhiteSpace(result.Reply));
         Assert.True(result.OutputTokens > 0);
+    }
+
+    /// <summary>
+    /// The live probe: reports whether this Pulse passes adaptive thinking and
+    /// a forced tool_choice through, then makes one call with both requested
+    /// to prove the client degrades silently. Prints the findings (no secrets).
+    /// </summary>
+    [Fact]
+    public async Task LiveProbeOfRequestOptions()
+    {
+        if (Environment.GetEnvironmentVariable("FLOWSIM_TEST_GAGE") != "1") return; // live stack only
+        using var gage = new GageClient(GageSettings.FromEnvironment());
+        var result = await gage.Check();
+        output.WriteLine($"model={result.Model} answeredBy={result.AnsweredBy} thinkingSupported={result.ThinkingSupported} forcedToolChoiceSupported={result.ForcedToolChoiceSupported}");
+        Assert.NotNull(result.ThinkingSupported);
+        Assert.NotNull(result.ForcedToolChoiceSupported);
+        var reply = await gage.CreateMessage(new GageMessageRequest([new UserMessageParam("Call submit_stage with no input.")], 2048)
+        {
+            Tools = [NamedTool("submit_stage")], Thinking = GageThinking.Adaptive, ToolChoice = GageToolChoice.Tool("submit_stage")
+        });
+        output.WriteLine($"stopReason={reply.StopReason?.Raw()} blocks={string.Join(",", reply.Content.Select(BlockKind))}");
     }
 }

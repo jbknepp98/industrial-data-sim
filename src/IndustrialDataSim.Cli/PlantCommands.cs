@@ -304,7 +304,8 @@ public static partial class CliApplication
     /// plant gage-check: proves the interview can reach a model through Pulse's
     /// Gage proxy (token, model catalog, then a one-sentence test message), or
     /// explains which Pulse setting is missing and stops. Sends one short
-    /// message, which Pulse meters under the client's policy.
+    /// message plus two tiny probes (adaptive thinking, forced tool_choice),
+    /// which Pulse meters under the client's policy.
     /// </summary>
     private static int RunGageCheck(string[] args, TextWriter output, CancellationToken stop)
     {
@@ -325,7 +326,9 @@ public static partial class CliApplication
             model = check.Model, answeredBy = check.AnsweredBy, reply = check.Reply,
             usage = new { inputTokens = check.InputTokens, outputTokens = check.OutputTokens },
             availableModels = check.AvailableModels,
-            message = "The interview can reach a model through Pulse's Gage proxy. Pulse → Gage → Usage shows this call under the client."
+            thinkingSupported = check.ThinkingSupported,
+            forcedToolChoiceSupported = check.ForcedToolChoiceSupported,
+            message = "The interview can reach a model through Pulse's Gage proxy. Pulse → Gage → Usage shows this call and the request-option probes under the client."
         };
         return WriteResponse(output, new { schemaVersion = 1, valid = true, errors = Array.Empty<ValidationError>(), result },
             new("cli.output_limit", "$", "Response too large.")) ? 0 : 1;
