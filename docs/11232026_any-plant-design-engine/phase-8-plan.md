@@ -93,12 +93,12 @@ only non-blocking findings. Record time and tokens.
 
 <success-criteria>
 <automated-verification>
-- [ ] Build; `--filter "FullyQualifiedName~DesignPipeline"`; full suite
+- [x] Build; `--filter "FullyQualifiedName~DesignPipeline"`; full suite
 </automated-verification>
 <end-to-end-verification>
-- [ ] Live Gage steel run (owner confirms first): design stored with 5 stages and at least one review; time and tokens reported
-- [ ] Read the stored design: no beverage terms; tags and tables named like a steel plant; stories tied to the brief
-- [ ] Repeat with a data center brief; compare
+- [x] Live Gage steel run (owner confirms first): design stored with 5 stages and at least one review; time and tokens reported
+- [x] Read the stored design: no beverage terms; tags and tables named like a steel plant; stories tied to the brief
+- [x] Repeat with a data center brief; compare
 
 **Verification Agent Team** runs the items above and reports per item.
 </end-to-end-verification>
@@ -109,3 +109,16 @@ Commit ("3.0 phase 8: staged AI design and realism review"), then Phase 9.
 </post-verification>
 
 </plan>
+
+<implementation-note date="2026-11-23">
+Code in `Interview/Design/` (DesignStages, DesignPrompts, DesignPipeline, DesignReview), the
+`design_plant` tool (`InterviewTools.Design.cs`, behind `InterviewOptions.DesignTools`, off by
+default), async tools with `ToolContext`, and `DesignLoadOptions.Partial` in the loader. Live runs
+and measured cost: `docs/plant-simulation.md`, "Measured cost and time". Not met: the live criterion
+"pass or only non-blocking findings" — both ready designs ended with a second review of `revise`
+on engine-level findings (tags out of range, run-time formula issues). Prompt fixes for those were
+made after the last live run and still need one live confirmation (Phase 9 or 11). Deviations: KPIs
+with the signals stage and demand with the tables stage; stories may append rules; repairs may
+amend earlier formulas at reported paths; engine findings (out-of-range tags, run-time issues,
+starved areas) are always blocking; `change_stages` added to design_plant.
+</implementation-note>

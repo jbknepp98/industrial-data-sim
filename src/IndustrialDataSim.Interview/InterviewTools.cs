@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Anthropic.Models.Messages;
 using IndustrialDataSim.Core.Plant;
 using IndustrialDataSim.Core.Validation;
+using IndustrialDataSim.Runtime;
 
 namespace IndustrialDataSim.Interview;
 
@@ -32,8 +33,35 @@ public sealed class InterviewState
     /// <summary>Needs key: the hash of the draft that was last approved, so an unchanged plan is not offered for approval again.</summary>
     public const string ApprovedDraftKey = "approvedDraft";
 
+    /// <summary>Needs key: the 3.0 design behind the draft { id, version, status, verdict } (design_plant sets it).</summary>
+    public const string DesignKey = "design";
+
+    /// <summary>
+    /// True when the draft is a 3.0 plant design (kind "plant-design") rather than a 2.0
+    /// plant model. Both are kept in DraftModelJson; the kind tells them apart, so no new
+    /// interview column is needed.
+    /// </summary>
+    public static bool IsDesign(string draftJson)
+    {
+        try { return JsonNode.Parse(draftJson) is JsonObject draft && draft["kind"] is JsonValue kind && kind.TryGetValue<string>(out var text) && text == "plant-design"; }
+        catch (JsonException) { return false; }
+    }
+
     public static string DraftHash(string draftJson) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(draftJson)));
+}
+
+/// <summary>
+/// What a tool may use beyond the interview state: the model (for tools that make
+/// their own model calls, such as design_plant), the design store, the interview's
+/// attached files, the progress relay and the turn's cancellation. Token use of such
+/// sub-calls is reported through <see cref="AddUsage"/> and counted in the turn.
+/// </summary>
+public sealed record ToolContext(IInterviewModel Model, IDesignStore? Designs, Guid InterviewId, Func<IReadOnlyList<StoredAttachment>> Attachments,
+    Action<InterviewEvent> Emit, CancellationToken Cancellation)
+{
+    /// <summary>Called with the token use and call count of every model call a tool makes.</summary>
+    public Action<InterviewUsage, int> AddUsage { get; init; } = (_, _) => { };
 }
 
 /// <summary>The result of one tool call, returned to the model as a tool_result block.</summary>
@@ -53,7 +81,12 @@ public sealed record ToolOutcome(string Content, bool IsError)
 /// only from the user's Approve click in the page (phase 7). A test asserts
 /// that no tool name or description offers either.
 /// </summary>
-public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset> clock, IPlantDirectory? plants = null)
+/// <param name="designTools">
+/// Offers design_plant (the 3.0 staged AI design, phase 8) and lets preview_plant run a
+/// design draft. Off by default: existing 2.0 interviews keep their four tools; the
+/// 3.0 interview flavor (phase 9) turns it on.
+/// </param>
+public sealed partial class InterviewTools(InterviewLibrary library, Func<DateTimeOffset> clock, IPlantDirectory? plants = null, bool designTools = false)
 {
     public const string RecordAudience = "record_audience";
     public const string FindStorylines = "find_storylines";
@@ -64,6 +97,8 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
     public const string DescribePlant = "describe_plant";
     public const string ProposePlantAction = "propose_plant_action";
     public const string ChangePlant = "change_plant";
+    // 3.0 designs (only with designTools).
+    public const string DesignPlant = "design_plant";
 
     /// <summary>Needs keys the plant tools set for the page: a stop or start to confirm, and a move to another interview.</summary>
     public const string PendingActionKey = "pendingAction", HandoffKey = "handoff";
@@ -88,6 +123,7 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
         DescribePlant => "Reading the plant's details…",
         ProposePlantAction => "Preparing the request for you to confirm…",
         ChangePlant => "Opening the plant's own interview…",
+        DesignPlant => "Designing the plant in five stages, then reviewing it for realism…",
         _ => "Working…"
     };
 
@@ -99,7 +135,7 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
     /// required and additionalProperties false, strings, integers, enums and
     /// arrays. Ranges and counts are enforced in code instead.
     /// </summary>
-    public IReadOnlyList<ToolUnion> Definitions => definitions ??= BuildDefinitions(library.Storylines.Storylines.Select(st => st.Id).Append(NoStoryline).ToList(), plants is not null);
+    public IReadOnlyList<ToolUnion> Definitions => definitions ??= BuildDefinitions(library.Storylines.Storylines.Select(st => st.Id).Append(NoStoryline).ToList(), plants is not null, designTools);
     private IReadOnlyList<ToolUnion>? definitions;
 
     /// <summary>The askedFor value for a request that no library storyline covers.</summary>
@@ -108,7 +144,7 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
     public static IReadOnlyList<string> Names { get; } = [RecordAudience, FindStorylines, ComposeModel, PreviewPlant];
     public static IReadOnlyList<string> PlantToolNames { get; } = [ListPlants, DescribePlant, ProposePlantAction, ChangePlant];
 
-    private static IReadOnlyList<ToolUnion> BuildDefinitions(IReadOnlyList<string> storylineIds, bool withPlants)
+    private static IReadOnlyList<ToolUnion> BuildDefinitions(IReadOnlyList<string> storylineIds, bool withPlants, bool withDesign)
     {
         IReadOnlyList<string> StorylineIds() => storylineIds;
         JsonObject StringList(string description) => new() { ["type"] = "array", ["description"] = description, ["items"] = new JsonObject { ["type"] = "string" } };
@@ -191,6 +227,24 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
                         ["request"] = new JsonObject { ["type"] = "string", ["description"] = "What the user wants changed, in their own words." }
                     })
             ];
+        if (withDesign)
+            tools =
+            [
+                .. tools,
+                Tool(DesignPlant,
+                    "Design the plant with the AI design pipeline: five stages (outline; assets and flows; tables and record lifecycles; signals and quality; stories), each checked by the engine and repaired, then a realism review that can send it back once. Takes several minutes. On success the design becomes the draft (any preview is cleared) and the result lists the review's verdict and findings: tell the user about them honestly, then call preview_plant. On failure it names the stage and the problem; the stages done so far are kept.",
+                    new()
+                    {
+                        ["simulation"] = new JsonObject { ["type"] = "string", ["description"] = "PascalCase plant name, 3 to 40 letters or digits starting with an upper-case letter, for example CorpusMelt." },
+                        ["brief_notes"] = new JsonObject { ["type"] = "string", ["description"] = $"Everything the designer needs, in the user's words where possible: the industry and process, scale, equipment and names they gave, the audience and their pains, history days, the stories they want (red herrings, hidden causes), and what their attached files show. At most {MaxBriefNotes} characters." },
+                        ["based_on_design"] = new JsonObject { ["type"] = "string", ["description"] = "The id of a saved design to start from (to continue a failed design or change a finished one), or an empty string for a new design." },
+                        ["change_stages"] = new JsonObject
+                        {
+                            ["type"] = "array", ["description"] = "With based_on_design and a change request in brief_notes: the stages the change touches. Empty list: all stages.",
+                            ["items"] = Enum(IndustrialDataSim.Interview.Design.DesignStages.All.Select(stage => stage.Id))
+                        }
+                    })
+            ];
         return tools.Select(t => JsonSerializer.Deserialize<ToolUnion>(t.ToJsonString())!).ToList();
     }
 
@@ -209,9 +263,36 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
 
     // ---------------- execution ----------------
 
+    /// <summary>Longest brief_notes accepted by design_plant.</summary>
+    public const int MaxBriefNotes = 6000;
+
+    /// <summary>
+    /// Runs one tool call, including the tools that make their own model calls
+    /// (design_plant, which needs <paramref name="context"/>). Never throws for bad
+    /// input, an engine problem or a model failure: the model gets an is_error result.
+    /// Cancellation (the service stopping) is the one exception that propagates.
+    /// </summary>
+    public async Task<ToolOutcome> ExecuteAsync(string name, JsonElement input, InterviewState state, ToolContext? context)
+    {
+        if (name != DesignPlant || !designTools) return Execute(name, input, state);
+        if (context?.Designs is null)
+            return Failure([new("tool.design_store_missing", "$", "Designs cannot be saved in this service (no design store), so design_plant is unavailable. Tell the user the simulator needs its database to design plants.")]);
+        try { return await Design(input, state, context); }
+        catch (OperationCanceledException) { throw; }
+        catch (RuntimeFailure failure)
+        {
+            return Failure([new(failure.Error.Code, "$", failure.Message)]);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return Failure([new("tool.internal_error", "$", "The design tool failed unexpectedly. Tell the user the design service hit an internal problem; the stages done so far are saved. Suggest retrying once.")]);
+        }
+    }
+
     /// <summary>
     /// Runs one tool call against the state. Never throws for bad input or
     /// an engine problem: the model gets an is_error result it can act on.
+    /// Tools that call the model run through <see cref="ExecuteAsync"/>.
     /// </summary>
     public ToolOutcome Execute(string name, JsonElement input, InterviewState state)
     {
@@ -227,6 +308,7 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
                 DescribePlant when plants is not null => Describe(input, plants),
                 ProposePlantAction when plants is not null => Propose(input, state, plants),
                 ChangePlant when plants is not null => Change(input, state, plants),
+                DesignPlant when designTools => Failure([new("tool.design_needs_context", "$", "design_plant runs only inside an interview turn. Call it again from the interview.")]),
                 _ => Failure([new("tool.unknown", "$", $"There is no tool named that. The tools are {string.Join(", ", Names)}. Building and running are not tools: the user starts them with the Approve button.")])
             };
         }
@@ -507,7 +589,10 @@ public sealed class InterviewTools(InterviewLibrary library, Func<DateTimeOffset
         int hours = read.Integer("hours", 1, MaxPreviewHours);
         if (!read.IsValid) return Failure(read.Errors);
         if (state.DraftModelJson is null)
-            return Failure([new("tool.draft_missing", "$", "There is no valid draft yet. Call compose_model until it returns valid, then call preview_plant.")]);
+            return Failure([new("tool.draft_missing", "$", designTools
+                ? "There is no draft yet. Call design_plant (or compose_model for a 2.0 plant) until it succeeds, then call preview_plant."
+                : "There is no valid draft yet. Call compose_model until it returns valid, then call preview_plant.")]);
+        if (designTools && InterviewState.IsDesign(state.DraftModelJson)) return PreviewDesign(hours, state);
 
         var anchor = Anchor();
         var loaded = PlantModelLoader.Load(state.DraftModelJson, anchor);

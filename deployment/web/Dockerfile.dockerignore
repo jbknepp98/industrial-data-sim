@@ -5,6 +5,8 @@
 !IndustrialDataSim.slnx
 !src/**
 !examples/storylines/**
+!examples/designs/**
+!docs/plant-design-format.md
 !tools/plant-preview/**
 **/bin/
 **/obj/

@@ -21,6 +21,9 @@ WORKDIR /src
 COPY global.json Directory.Build.props IndustrialDataSim.slnx ./
 COPY src/ src/
 COPY examples/storylines/ examples/storylines/
+# Embedded in the Interview assembly for the AI design prompts (3.0).
+COPY docs/plant-design-format.md docs/plant-design-format.md
+COPY examples/designs/ examples/designs/
 COPY tools/plant-preview/ tools/plant-preview/
 RUN case "$TARGETARCH" in \
       amd64) rid=linux-x64 ;; \

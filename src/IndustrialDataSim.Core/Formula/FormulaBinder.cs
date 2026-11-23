@@ -61,6 +61,15 @@ internal sealed partial class FormulaBinder
         return new PoisonNode(column);
     }
 
+    /// <summary>
+    /// Records a name that is not in the catalog. When its section is still pending (a
+    /// staged design that has not written it yet) the code is
+    /// <c>design.formula.pending_reference</c>, which partial validation defers;
+    /// otherwise it is <c>design.formula.unknown_reference</c>.
+    /// </summary>
+    public FormulaNode Missing(FormulaPendingSections section, int column, string message) =>
+        Error((Catalog.Pending & section) != 0 ? "design.formula.pending_reference" : "design.formula.unknown_reference", column, message);
+
     public static bool IsPoison(params FormulaNode[] nodes) => nodes.Any(n => n is PoisonNode);
 
     // ---------------------------------------------------------------- expressions

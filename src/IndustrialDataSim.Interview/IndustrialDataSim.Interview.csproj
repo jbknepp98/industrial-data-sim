@@ -8,6 +8,18 @@
     <ProjectReference Include="../IndustrialDataSim.Core/IndustrialDataSim.Core.csproj" />
     <ProjectReference Include="../IndustrialDataSim.Runtime/IndustrialDataSim.Runtime.csproj" />
   </ItemGroup>
+  <!--
+    The AI design pipeline (3.0, phase 8) embeds the format reference and the three
+    hand-written designs: its stage prompts quote the reference sections and one
+    example from another industry. Embedding keeps the prompts identical wherever the
+    service runs (no folder to mount) and keeps docs/plant-design-format.md the one source.
+  -->
+  <ItemGroup>
+    <EmbeddedResource Include="../../docs/plant-design-format.md" LogicalName="design/plant-design-format.md" />
+    <EmbeddedResource Include="../../examples/designs/steel-melt-cast-roll.json" LogicalName="design/steel-melt-cast-roll.json" />
+    <EmbeddedResource Include="../../examples/designs/datacenter-hall.json" LogicalName="design/datacenter-hall.json" />
+    <EmbeddedResource Include="../../examples/designs/biologics-suite.json" LogicalName="design/biologics-suite.json" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="IndustrialDataSim.Tests" />
   </ItemGroup>

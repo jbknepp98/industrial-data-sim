@@ -261,7 +261,7 @@ public static class WebApp
                     var turn = await session.Send(text, e =>
                     {
                         if (e.Kind == InterviewEventKind.Stopped && e.Code?.StartsWith("gage.", StringComparison.Ordinal) == true) services.Gage.ReportFailure(e.Code, e.Text);
-                        events.Writer.TryWrite((EventName(e.Kind), new { text = e.Text, code = e.Code }));
+                        events.Writer.TryWrite((EventName(e.Kind), e.Data is null ? new { text = e.Text, code = e.Code } : (object)new { text = e.Text, code = e.Code, data = e.Data }));
                     }, stopping, attachments);
                     if (turn.ModelCalls > 0) services.Gage.ReportWorking();
                     services.Log.Write("interview.turn", null, new
@@ -499,6 +499,7 @@ public static class WebApp
         InterviewEventKind.PreviewReady => "preview_ready",
         InterviewEventKind.Stopped => "stopped",
         InterviewEventKind.Refusal => "refusal",
+        InterviewEventKind.DesignProgress => "design_progress",
         _ => "error"
     };
 

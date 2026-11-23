@@ -772,6 +772,34 @@ against a small catalog with these names; "needs" and "context" follow the table
 | biologics | hold release (duration; event quality.result:br_ph) | `weighted(4h, 3, 24h, 1)` |
 <!-- formula-examples:end -->
 
+## Partial validation (staged designs)
+
+The AI writes a design in five stages (see [plant-simulation.md, the AI design
+pipeline](plant-simulation.md#30-the-ai-design-pipeline-phase-8)) and checks each stage
+before the later sections exist: `DesignLoader.Load(json, anchor, new DesignLoadOptions { Partial = true })`.
+In partial mode only the top-level sections present in the JSON are required, and a
+problem is set aside (counted in `DesignLoadResult.DeferredCount`, not reported) when it
+only says that a section still to come is missing:
+
+- a required section that is absent (`design.required`, `design.people.required`,
+  `design.tables.required` at `$.<section>`);
+- a reference check whose target section is absent: `design.demand.unknown_table`,
+  `design.demand.unknown_column`, `design.operation.unknown_table`,
+  `design.quality.unknown_table` (no `tables` yet), `design.failure.unknown_signal` (no
+  `signals`), `design.operation.unknown_demand` (no `demand`), `design.area.no_assets`
+  and `design.signal.unknown_asset` (no `assets`);
+- `design.event.unknown_target` of a rule or check whose pattern names an absent section
+  (`quality.result:` before `quality`, `story:` before `stories`, ...);
+- a formula reference into an absent section: the compiler reports
+  `design.formula.pending_reference` instead of `design.formula.unknown_reference` for
+  `signal()`, `mean()`, `integral()` of an unknown tag without `signals`, `lookup()`,
+  `latest()`, `rows()` of an unknown table without `tables`, `story()` without `stories`,
+  and `event.result()` of an unknown check without `quality`.
+
+Everything in a present section is checked as strictly as in a full load, formulas
+included, and a reference into a present section that does not exist is an error. A
+partial result is never run: the complete design is loaded without the option first.
+
 ## Error code list
 
 General: `design.invalid_json`, `design.object_required`, `design.unknown_property`,
@@ -807,7 +835,7 @@ unknown_column); `design.event.*` (invalid_pattern, unknown_target); `design.sig
 invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table,
 hold_table_columns); `design.story.*` (invalid_time, event_outside_window, invalid_kind,
 unknown_target, invalid_target, invalid_parameter, unknown_parameter); `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
-unknown_reference, type, unit, cycle, budget; runtime at run time). Run-time engine
+unknown_reference, type, unit, cycle, budget; pending_reference only in partial validation, where it is deferred; runtime at run time). Run-time engine
 issues (in `DesignRun.Issues`, never thrown): `design.formula.runtime`,
 `design.engine.planted_failure_skipped` (also a story failure whose asset stayed out of
 service for 12 hours), `design.engine.resume_loop`, `design.engine.event_loop` (quality

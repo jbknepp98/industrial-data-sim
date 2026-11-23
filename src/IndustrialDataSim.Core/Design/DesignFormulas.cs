@@ -37,9 +37,14 @@ internal static class DesignFormulas
 {
     private const int MaximumCycleReports = 10;
 
-    public static DesignFormulaSet Compile(PlantDesign design, ValidationErrors errors)
+    /// <param name="pending">
+    /// Sections a staged design has not written yet (partial validation): references
+    /// into them are reported as <c>design.formula.pending_reference</c>, and formulas whose
+    /// expected unit comes from a missing table or signal are not compiled yet.
+    /// </param>
+    public static DesignFormulaSet Compile(PlantDesign design, ValidationErrors errors, FormulaPendingSections pending = FormulaPendingSections.None)
     {
-        var catalog = FormulaCatalog.FromDesign(design);
+        var catalog = FormulaCatalog.FromDesign(design, pending);
         var compiled = new Dictionary<string, CompiledFormula>(StringComparer.Ordinal);
 
         void Add(FormulaText formula, IFormulaScope scope, FormulaExpectation expected, string? identity = null)
@@ -106,7 +111,8 @@ internal static class DesignFormulas
             Add(demand.Quantity, plain, FormulaExpectation.NumberIn(unit, "a demand quantity"), identity + ".quantity");
             if (demand.Due is { } due) Add(due, plain, FormulaExpectation.DurationOf("a due time (from when the row is written)"), identity + ".due");
             var fields = plain with { Description = "a demand field", Allowed = FormulaReferences.SignalHistory | FormulaReferences.Event | FormulaReferences.Ids, Event = pattern };
-            var table = catalog.Tables[demand.Table];
+            // The table can be missing only in partial validation (the structural check defers it).
+            if (!catalog.Tables.TryGetValue(demand.Table, out var table)) continue;
             foreach (var (column, formula) in demand.Fields)
                 Add(formula, fields, ColumnExpectation(table, column), $"{identity}.fields.{column}");
         }
@@ -116,7 +122,8 @@ internal static class DesignFormulas
             Add(failure.Mttr, AssetScope(failure.Asset, "a repair time"), FormulaExpectation.DurationOf("a repair time (mttr)"), $"failure:{failure.Id}.mttr");
             foreach (var (symptom, index) in failure.Symptoms.Select((s, n) => (s, n)))
             {
-                var signal = catalog.Signals[symptom.Signal];
+                // The tag can be missing only in partial validation, before the signals stage.
+                if (!catalog.Signals.TryGetValue(symptom.Signal, out var signal)) continue;
                 Add(symptom.Change, AssetScope(failure.Asset, "a symptom") with { Failure = failure.Id },
                     FormulaExpectation.NumberIn(signal.Unit, "a symptom change (added to the signal)"), $"failure:{failure.Id}.symptoms[{index}].change");
             }
@@ -129,7 +136,7 @@ internal static class DesignFormulas
         {
             var eventScope = EventScope(design, catalog, rule.On, "a rule");
             var scope = eventScope with { RowTable = rule.Table, Allowed = eventScope.Allowed | FormulaReferences.Row | FormulaReferences.Ids };
-            var table = catalog.Tables[rule.Table];
+            if (!catalog.Tables.TryGetValue(rule.Table, out var table)) continue;
             string identity = "rule:" + rule.Id;
             Add(rule.Key, scope, ColumnExpectation(table, table.Key) with { Description = "the rule's key" }, identity + ".key");
             foreach (var (column, formula) in rule.Set) Add(formula, scope, ColumnExpectation(table, column), $"{identity}.set.{column}");

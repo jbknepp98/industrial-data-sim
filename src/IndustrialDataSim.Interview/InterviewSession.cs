@@ -31,10 +31,20 @@ public enum InterviewEventKind
     /// <summary>Gage could not be used ("explain and stop"): Text names the Pulse setting to fix.</summary>
     Stopped,
     /// <summary>The model declined the request.</summary>
-    Refusal
+    Refusal,
+    /// <summary>
+    /// Progress of the AI design pipeline (design_plant): Code is the event
+    /// (design.stage, design.review, design.done) and Data its details
+    /// (<see cref="Design.DesignProgress.ToJson"/>).
+    /// </summary>
+    DesignProgress
 }
 
-public sealed record InterviewEvent(InterviewEventKind Kind, string Text, string? Code = null);
+public sealed record InterviewEvent(InterviewEventKind Kind, string Text, string? Code = null)
+{
+    /// <summary>Structured details for the page (design progress); null for the other kinds.</summary>
+    public JsonObject? Data { get; init; }
+}
 
 public static class InterviewOutcome
 {
@@ -51,6 +61,12 @@ public sealed class InterviewOptions
     /// <summary>Always sent; GageClient streams, so a large value does not risk an HTTP timeout.</summary>
     public int MaxTokens { get; init; } = 16000;
     public int MaxUserMessageCharacters { get; init; } = 8000;
+    /// <summary>
+    /// Offers the 3.0 design tools (design_plant; preview_plant of a design draft).
+    /// Off by default so existing interviews are unchanged; the 3.0 interview flavor
+    /// (phase 9) turns it on. design_plant also needs a design store.
+    /// </summary>
+    public bool DesignTools { get; init; }
 }
 
 /// <summary>
@@ -79,6 +95,7 @@ public sealed class InterviewSession
     private readonly IInterviewStore store;
     private readonly InterviewTools tools;
     private readonly InterviewOptions options;
+    private readonly IDesignStore? designs;
     private readonly Func<DateTimeOffset> clock;
     private readonly string systemPrompt;
     /// <summary>The replayable history (user and assistant messages), each as the exact JSON stored.</summary>
@@ -86,15 +103,16 @@ public sealed class InterviewSession
     private string status;
 
     private InterviewSession(Guid id, InterviewLibrary library, IInterviewModel model, IInterviewStore store, InterviewOptions? options,
-        Func<DateTimeOffset>? clock, InterviewRecord record, IPlantDirectory? plants)
+        Func<DateTimeOffset>? clock, InterviewRecord record, IPlantDirectory? plants, IDesignStore? designs)
     {
         Id = id;
         this.model = model;
         this.store = store;
+        this.designs = designs;
         this.options = options ?? new InterviewOptions();
         this.clock = clock ?? (() => DateTimeOffset.UtcNow);
-        tools = new InterviewTools(library, this.clock, plants);
-        systemPrompt = InterviewPrompt.Build(library, plants is not null);
+        tools = new InterviewTools(library, this.clock, plants, this.options.DesignTools);
+        systemPrompt = InterviewPrompt.Build(library, plants is not null, this.options.DesignTools);
         status = record.Status;
         State = new InterviewState
         {
@@ -120,20 +138,21 @@ public sealed class InterviewSession
     public int UserMessageCount => history.Count(IsTypedUserMessage);
 
     /// <param name="plants">The page's plants, for the existing-plant tools; null (CLI probe, tests) leaves them out.</param>
+    /// <param name="designs">Where design_plant stores designs (with <see cref="InterviewOptions.DesignTools"/>); null leaves design_plant unable to run.</param>
     public static InterviewSession Start(InterviewLibrary library, IInterviewModel model, IInterviewStore store,
-        InterviewOptions? options = null, Func<DateTimeOffset>? clock = null, IPlantDirectory? plants = null)
+        InterviewOptions? options = null, Func<DateTimeOffset>? clock = null, IPlantDirectory? plants = null, IDesignStore? designs = null)
     {
         var id = Guid.NewGuid();
         var now = (clock ?? (() => DateTimeOffset.UtcNow))();
         store.Create(id, now);
-        return new InterviewSession(id, library, model, store, options, clock, store.Load(id)!, plants);
+        return new InterviewSession(id, library, model, store, options, clock, store.Load(id)!, plants, designs);
     }
 
     public static InterviewSession Resume(Guid id, InterviewLibrary library, IInterviewModel model, IInterviewStore store,
-        InterviewOptions? options = null, Func<DateTimeOffset>? clock = null, IPlantDirectory? plants = null)
+        InterviewOptions? options = null, Func<DateTimeOffset>? clock = null, IPlantDirectory? plants = null, IDesignStore? designs = null)
     {
         var record = store.Load(id) ?? throw new RuntimeFailure("interview.not_found", "No interview with this id is stored in flow_data_sim. Start a new interview.");
-        return new InterviewSession(id, library, model, store, options, clock, record, plants);
+        return new InterviewSession(id, library, model, store, options, clock, record, plants, designs);
     }
 
     /// <summary>Needs key: set once the model has been told this interview now changes a running plant.</summary>
@@ -216,17 +235,28 @@ public sealed class InterviewSession
                 }
                 rounds++;
                 var results = new JsonArray();
+                // Model calls a tool makes itself (design_plant) count in this turn; their
+                // usage is stored on a notice row so it survives a reload.
+                var toolUsage = InterviewUsage.None;
+                var context = new ToolContext(model, designs, Id, AttachmentsSoFar, emit, stop)
+                {
+                    AddUsage = (used, count) => { toolUsage = toolUsage.Add(used); calls += count; }
+                };
                 foreach (var (toolId, name, input) in toolUses)
                 {
                     emit(new(InterviewEventKind.ToolActivity, InterviewTools.Activity(name)));
-                    var outcome = tools.Execute(name, input, State);
+                    var outcome = await tools.ExecuteAsync(name, input, State, context);
                     if (outcome.NeedsChanged || outcome.DraftChanged || outcome.PreviewChanged)
                         store.SaveState(Id, State.Needs.ToJsonString(), State.DraftModelJson, State.PreviewJson);
                     if (outcome.PreviewChanged && State.PreviewJson is not null)
                         emit(new(InterviewEventKind.PreviewReady, "The plant preview is ready."));
                     results.Add(ToolResult(toolId, outcome.Content, outcome.IsError));
                 }
-                Append([("user", Message("user", results), null)], InterviewStatus.InTurn);
+                usage = usage.Add(toolUsage);
+                TotalUsage = TotalUsage.Add(toolUsage);
+                var resultRows = new List<(string, string, InterviewUsage?)> { ("user", Message("user", results), null) };
+                if (toolUsage != InterviewUsage.None) resultRows.Add(Notice("tool_model_calls", toolUsage));
+                Append(resultRows, InterviewStatus.InTurn);
                 continue;
             }
 
@@ -310,6 +340,21 @@ public sealed class InterviewSession
     }
 
     // ---------------- history ----------------
+
+    /// <summary>Every file attached in this interview so far, in the order attached (for design_plant's brief).</summary>
+    private IReadOnlyList<StoredAttachment> AttachmentsSoFar()
+    {
+        var files = new List<StoredAttachment>();
+        var seen = new HashSet<Guid>();
+        foreach (var json in history.Where(h => h.Contains("\"attachment\"", StringComparison.Ordinal)))
+            foreach (var block in (JsonNode.Parse(json)?["content"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                if (block["type"]?.GetValue<string>() != "attachment" || !Guid.TryParse(block["id"]?.GetValue<string>(), out var fileId) || !seen.Add(fileId)) continue;
+                if (!attachmentCache.TryGetValue(fileId, out var file)) attachmentCache[fileId] = file = store.LoadAttachment(Id, fileId);
+                if (file is not null) files.Add(file);
+            }
+        return files;
+    }
 
     private readonly Dictionary<Guid, StoredAttachment?> attachmentCache = [];
 

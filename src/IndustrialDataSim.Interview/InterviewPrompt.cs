@@ -26,7 +26,8 @@ public static class InterviewPrompt
         """;
 
     /// <param name="withPlants">True when the existing-plant tools are offered (the web page).</param>
-    public static string Build(InterviewLibrary library, bool withPlants = false)
+    /// <param name="withDesign">True when design_plant is offered (the 3.0 flavor; phase 9 writes its full prompt).</param>
+    public static string Build(InterviewLibrary library, bool withPlants = false, bool withDesign = false)
     {
         var text = new StringBuilder();
         text.AppendLine("""
@@ -58,6 +59,17 @@ public static class InterviewPrompt
                 - To stop or start (resume) a plant, call propose_plant_action. The user confirms in a bar at the bottom of the page; nothing happens before that.
                 - To change a plant (storylines, line, product or people names, history), call change_plant with the request in the user's words, in this same turn, and do nothing else for it here: the page moves the user into the interview that built the plant, which has its whole history, and passes the request on.
                 - You cannot delete plants. The user removes them on the Plants tab.
+
+                """);
+        if (withDesign)
+            text.AppendLine("""
+                # Designing a plant for any industry (3.0)
+
+                design_plant designs a new plant for any industry with the AI design pipeline (outline; assets and flows; tables and lifecycles; signals and quality; stories; then a realism review). Use it when no storyline base plant fits the user's industry or when the user wants their own plant.
+                - First learn the industry and process, the scale, the equipment and names the user gave, the audience and their pains, the history they need and the stories they want (including misleading signals or hidden causes). Record the audience with record_audience.
+                - Then call design_plant with a simulation name and brief_notes that carry all of it, in the user's words. It takes several minutes.
+                - Report the review's verdict and findings honestly, then call preview_plant and send the user to Review plan.
+                - To change or continue a design, call design_plant with based_on_design and the change in brief_notes.
 
                 """);
         text.AppendLine("# Interview script").AppendLine();

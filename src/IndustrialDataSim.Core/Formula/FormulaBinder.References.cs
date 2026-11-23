@@ -292,7 +292,7 @@ internal sealed partial class FormulaBinder
         if (call.Arguments.Count != 1) return Error("design.formula.type", call.Column, "story takes one argument: the story id in quotes, for example story(\"f3_bearing\").active.");
         if (LiteralText(call.Arguments[0], "the story id") is not { } id) return new PoisonNode(column);
         if (!Catalog.Stories.Contains(id))
-            return Error("design.formula.unknown_reference", call.Arguments[0].Column, "No story has this id." + Suggest(id, Catalog.Stories));
+            return Missing(FormulaPendingSections.Stories, call.Arguments[0].Column, "No story has this id." + Suggest(id, Catalog.Stories));
         return name switch
         {
             "active" => new ReferenceNode(FormulaType.Boolean, column, f => FormulaValue.Of(f.Context.Story(id).Active)),
@@ -370,7 +370,8 @@ internal sealed partial class FormulaBinder
             return new PoisonNode(column);
         string family = pattern.Kind;
         if (!fields.TryGetValue(name, out var field))
-            return Error("design.formula.unknown_reference", column,
+            // event.result() of a check the staged design has not written yet cannot be checked.
+            return Missing(family == "quality.result" && name == "result" && !Catalog.Quality.ContainsKey(pattern.Target ?? "") ? FormulaPendingSections.Quality : FormulaPendingSections.None, column,
                 $"A {family} event has no field with this name. Its fields are: {string.Join(", ", fields.Select(f => f.Value.Arguments is null ? f.Key : f.Key + "(\"...\")"))}." + Suggest(name, fields.Keys));
         if (field.Arguments is null)
         {
@@ -439,7 +440,7 @@ internal sealed partial class FormulaBinder
         if (call.Arguments.Count != 1) return Error("design.formula.type", call.Column, "signal takes one argument: the tag in quotes, for example signal(\"Melt.EAF1.PowerMW\").");
         if (LiteralText(call.Arguments[0], "the tag") is not { } tag) return new PoisonNode(call.Column);
         if (!Catalog.Signals.TryGetValue(tag, out var signal))
-            return Error("design.formula.unknown_reference", call.Arguments[0].Column, "No signal has this tag." + Suggest(tag, Catalog.Signals.Keys));
+            return Missing(FormulaPendingSections.Signals, call.Arguments[0].Column, "No signal has this tag." + Suggest(tag, Catalog.Signals.Keys));
         var type = signal.Type switch
         {
             SignalType.Text => FormulaType.Text,
@@ -468,7 +469,7 @@ internal sealed partial class FormulaBinder
         if (LiteralText(tableSyntax, "the table name") is not { } table || LiteralText(columnSyntax, "the column name") is not { } column) return null;
         if (!Catalog.Tables.TryGetValue(table, out var info))
         {
-            Error("design.formula.unknown_reference", tableSyntax.Column, "No table has this name." + Suggest(table, Catalog.Tables.Keys));
+            Missing(FormulaPendingSections.Tables, tableSyntax.Column, "No table has this name." + Suggest(table, Catalog.Tables.Keys));
             return null;
         }
         if (!info.Columns.TryGetValue(column, out var columnInfo))
@@ -538,7 +539,7 @@ internal sealed partial class FormulaBinder
             return Error("design.formula.type", call.Column, $"{call.Name} takes the tag and a window: {call.Name}(\"Melt.EAF1.PowerMW\", event.duration).");
         if (LiteralText(call.Arguments[0], "the tag") is not { } tag) return new PoisonNode(call.Column);
         if (!Catalog.Signals.TryGetValue(tag, out var signal))
-            return Error("design.formula.unknown_reference", call.Arguments[0].Column, "No signal has this tag." + Suggest(tag, Catalog.Signals.Keys));
+            return Missing(FormulaPendingSections.Signals, call.Arguments[0].Column, "No signal has this tag." + Suggest(tag, Catalog.Signals.Keys));
         if (signal.Type is not (SignalType.Number or SignalType.Integer))
             return Error("design.formula.type", call.Arguments[0].Column, $"{call.Name} needs a number signal; this one is {DesignReaders.SnakeCase(signal.Type.ToString())}.");
         if (DurationArgument(call.Arguments[1], "the window") is not { } window) return new PoisonNode(call.Column);
@@ -577,7 +578,7 @@ internal sealed partial class FormulaBinder
         {
             case "rows":
                 if (!Catalog.Tables.ContainsKey(target))
-                    return Error("design.formula.unknown_reference", call.Arguments[0].Column, "No table has this name." + Suggest(target, Catalog.Tables.Keys));
+                    return Missing(FormulaPendingSections.Tables, call.Arguments[0].Column, "No table has this name." + Suggest(target, Catalog.Tables.Keys));
                 (type, aggregate) = (FormulaType.PlainInteger, FormulaAggregate.Rows);
                 break;
             case "timeIn" or "meanRepair":

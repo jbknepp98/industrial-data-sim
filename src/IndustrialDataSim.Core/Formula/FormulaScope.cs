@@ -106,6 +106,27 @@ public sealed record FormulaQualityInfo(string Id, IReadOnlyDictionary<string, s
 public sealed record FormulaDemandInfo(string Id, string? Unit, bool HasDue);
 
 /// <summary>
+/// Sections of a design that are not written yet (a staged AI design validates each
+/// stage before the later sections exist). A reference into a pending section cannot be
+/// checked, so the binder reports it as <c>design.formula.pending_reference</c> and the
+/// design loader's partial mode defers it instead of failing the stage.
+/// </summary>
+[Flags]
+public enum FormulaPendingSections
+{
+    /// <summary>Every section is present: unknown names are errors.</summary>
+    None = 0,
+    /// <summary><c>signals</c>: <c>signal()</c>, <c>mean()</c> and <c>integral()</c> of an unknown tag.</summary>
+    Signals = 1,
+    /// <summary><c>tables</c>: <c>lookup()</c>, <c>latest()</c> and <c>rows()</c> of an unknown table.</summary>
+    Tables = 2,
+    /// <summary><c>stories</c>: <c>story()</c> of an unknown story.</summary>
+    Stories = 4,
+    /// <summary><c>quality</c>: <c>event.result()</c> of a quality.result event whose check is unknown.</summary>
+    Quality = 8,
+}
+
+/// <summary>
 /// The names a formula may reference, gathered from a design (<see cref="FromDesign"/>)
 /// or written by hand in tests. Lookups are case-sensitive, as in the design.
 /// </summary>
@@ -135,6 +156,8 @@ public sealed class FormulaCatalog
     public HashSet<string> DeclaredUnits { get; init; } = new(StringComparer.Ordinal);
     /// <summary>Every unit text the design's fields use; an unknown one may still be written in brackets and is opaque.</summary>
     public HashSet<string> UsedUnitTexts { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>Sections not written yet (partial validation of a staged design); empty for a complete design.</summary>
+    public FormulaPendingSections Pending { get; init; }
 
     /// <summary>
     /// The unit of a field (a signal, column, material, KPI or quality parameter). Empty
@@ -167,9 +190,9 @@ public sealed class FormulaCatalog
     private FormulaUnitAtom? DeclaredAtom(string symbol) => DeclaredUnits.Contains(symbol) ? FormulaUnits.Opaque(symbol) : null;
 
     /// <summary>Builds the catalog of a loaded design, including the core tables.</summary>
-    public static FormulaCatalog FromDesign(PlantDesign design)
+    public static FormulaCatalog FromDesign(PlantDesign design, FormulaPendingSections pending = FormulaPendingSections.None)
     {
-        var catalog = new FormulaCatalog();
+        var catalog = new FormulaCatalog { Pending = pending };
         foreach (var unit in design.Units) catalog.DeclaredUnits.Add(unit.Id);
         foreach (var material in design.Materials) catalog.Materials[material.Id] = material.Unit;
         foreach (var operation in design.Operations)

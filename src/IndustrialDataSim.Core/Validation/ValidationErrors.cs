@@ -10,11 +10,27 @@ internal sealed class ValidationErrors
     private const int MaximumDiagnostics = 100;
     private readonly List<ValidationError> retained = [];
     private bool omitted;
+    private readonly Func<ValidationError, bool>? defer;
+
+    /// <param name="defer">
+    /// Optional: errors for which this returns true are counted in <see cref="DeferredCount"/>
+    /// instead of being reported (the design loader's partial mode defers references to
+    /// sections a staged design has not written yet). Null defers nothing.
+    /// </param>
+    public ValidationErrors(Func<ValidationError, bool>? defer = null) => this.defer = defer;
 
     public long ErrorCount { get; private set; }
 
+    /// <summary>Errors the defer rule set aside: neither counted in <see cref="ErrorCount"/> nor reported.</summary>
+    public long DeferredCount { get; private set; }
+
     public void Add(ValidationError error)
     {
+        if (defer is not null && error.Code != "validation.errors_truncated" && defer(error))
+        {
+            DeferredCount++;
+            return;
+        }
         ErrorCount++;
         // A nested loader may already have truncated its diagnostics. Preserve
         // that fact without retaining a second notice or reporting false success.

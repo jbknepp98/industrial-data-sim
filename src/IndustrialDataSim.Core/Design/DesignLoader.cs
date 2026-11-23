@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using IndustrialDataSim.Core.Configuration;
+using IndustrialDataSim.Core.Formula;
 using IndustrialDataSim.Core.Validation;
 
 namespace IndustrialDataSim.Core.Design;
@@ -10,6 +11,31 @@ public sealed record DesignLoadResult(PlantDesign? Design, IReadOnlyList<Validat
 {
     /// <summary>True when the design loaded with no errors.</summary>
     public bool IsValid => Design is not null && Errors.Count == 0;
+
+    /// <summary>
+    /// Partial mode only: how many problems were set aside because they point into a
+    /// section the design does not have yet (a missing required section, a reference to
+    /// a table, tag, demand, check or story still to be written). Always 0 for a full load.
+    /// </summary>
+    public long DeferredCount { get; init; }
+}
+
+/// <summary>How <see cref="DesignLoader"/> validates.</summary>
+public sealed record DesignLoadOptions
+{
+    /// <summary>
+    /// Partial validation for a design written in stages (the AI design pipeline): only the
+    /// top-level sections present in the JSON are required, and references into sections
+    /// that are absent (a demand's table before the tables stage, a symptom's tag or a
+    /// <c>signal()</c> before the signals stage, a rule on a quality check or story not yet
+    /// written) are deferred instead of reported. Everything present is checked as strictly
+    /// as in a full load, formulas included. A partial result is never a runnable design:
+    /// load the complete design without this option before running it.
+    /// </summary>
+    public bool Partial { get; init; }
+
+    /// <summary>The default: a complete design, every section checked.</summary>
+    public static DesignLoadOptions Full { get; } = new();
 }
 
 /// <summary>
@@ -41,7 +67,10 @@ public static class DesignLoader
     public static readonly TimeSpan StoryLookahead = TimeSpan.FromHours(72);
 
     /// <summary>Loads and validates a design from JSON text against an anchor time.</summary>
-    public static DesignLoadResult Load(string json, DateTimeOffset anchorUtc)
+    public static DesignLoadResult Load(string json, DateTimeOffset anchorUtc) => Load(json, anchorUtc, DesignLoadOptions.Full);
+
+    /// <summary>Loads and validates a design, fully or (see <see cref="DesignLoadOptions.Partial"/>) only the sections present.</summary>
+    public static DesignLoadResult Load(string json, DateTimeOffset anchorUtc, DesignLoadOptions options)
     {
         using var document = SessionDefinitionLoader.Parse(json, out var parseError);
         if (parseError is not null)
@@ -49,15 +78,103 @@ public static class DesignLoader
         var root = document!.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
             return new(null, [new("design.object_required", "$", "A plant design must be a JSON object with kind \"plant-design\".")]);
-        var errors = new ValidationErrors();
+        var partial = options.Partial ? new PartialDesign(root) : null;
+        var errors = new ValidationErrors(partial is null ? null : partial.Defers);
         var design = new DesignParser(new DesignReaders(errors), anchorUtc).Parse(root);
-        if (errors.ErrorCount > 0 || design is null) return new(null, errors.AsReadOnly());
+        if (errors.ErrorCount > 0 || design is null) return new(null, errors.AsReadOnly()) { DeferredCount = errors.DeferredCount };
         // Formulas are compiled only once the structure is valid, so every reference
-        // they make can be resolved against complete sections.
-        var formulas = DesignFormulas.Compile(design, errors);
-        if (errors.ErrorCount > 0) return new(null, errors.AsReadOnly());
-        return new(design with { Formulas = formulas }, []);
+        // they make can be resolved against complete sections (or, in partial mode,
+        // is deferred when it points into a section not written yet).
+        var formulas = DesignFormulas.Compile(design, errors, partial?.Pending ?? FormulaPendingSections.None);
+        if (errors.ErrorCount > 0) return new(null, errors.AsReadOnly()) { DeferredCount = errors.DeferredCount };
+        return new(design with { Formulas = formulas }, []) { DeferredCount = errors.DeferredCount };
     }
+}
+
+/// <summary>
+/// The deferral rule of partial validation: which problems only say that a section the
+/// staged design has not written yet is missing. A problem is deferred when it is
+/// - a required top-level section that is absent (<c>design.required</c>,
+///   <c>design.people.required</c>, <c>design.tables.required</c>, <c>design.site.required</c>
+///   at <c>$.&lt;section&gt;</c>);
+/// - a reference check whose target section is absent (a demand's or operation's table,
+///   a quality hold table, a symptom's tag, an operation's orders generator, an area
+///   with no assets before the assets exist);
+/// - an event pattern of a rule or quality check naming an id in an absent section;
+/// - a formula reference into an absent section (<c>design.formula.pending_reference</c>).
+/// Nothing in a present section is ever deferred, so a stage's own mistakes are reported.
+/// </summary>
+internal sealed partial class PartialDesign
+{
+    private readonly JsonElement root;
+    private readonly HashSet<string> present;
+
+    public PartialDesign(JsonElement root)
+    {
+        this.root = root;
+        present = root.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        Pending = (Absent("signals") ? FormulaPendingSections.Signals : 0) | (Absent("tables") ? FormulaPendingSections.Tables : 0) |
+            (Absent("stories") ? FormulaPendingSections.Stories : 0) | (Absent("quality") ? FormulaPendingSections.Quality : 0);
+    }
+
+    /// <summary>The sections formulas may not resolve yet.</summary>
+    public FormulaPendingSections Pending { get; }
+
+    private bool Absent(string section) => !present.Contains(section);
+
+    /// <summary>Reference checks and the top-level section each one points into.</summary>
+    private static readonly Dictionary<string, string> ReferenceTargets = new(StringComparer.Ordinal)
+    {
+        ["design.area.no_assets"] = "assets",
+        ["design.demand.unknown_table"] = "tables",
+        ["design.demand.unknown_column"] = "tables",
+        ["design.operation.unknown_table"] = "tables",
+        ["design.quality.unknown_table"] = "tables",
+        ["design.failure.unknown_signal"] = "signals",
+        ["design.operation.unknown_demand"] = "demand",
+        ["design.signal.unknown_asset"] = "assets",
+    };
+
+    /// <summary>The section an event pattern's id belongs to, by the pattern's kind.</summary>
+    private static string? EventSection(string kind) => kind switch
+    {
+        "operation.started" or "operation.finished" => "operations",
+        "asset.state" => "assets",
+        "failure.detected" or "failure.repaired" => "failures",
+        "lot.created" => "materials",
+        "demand" => "demand",
+        "quality.result" => "quality",
+        "story" => "stories",
+        _ => null
+    };
+
+    public bool Defers(ValidationError error)
+    {
+        if (error.Code == "design.formula.pending_reference") return true;
+        if (error.Code.EndsWith(".required", StringComparison.Ordinal) && error.Path.StartsWith("$.", StringComparison.Ordinal) &&
+            error.Path.IndexOfAny(['.', '['], 2) < 0)
+            return Absent(error.Path[2..]);
+        if (ReferenceTargets.TryGetValue(error.Code, out var section)) return Absent(section);
+        if (error.Code == "design.event.unknown_target" && PatternAt(error.Path) is { } pattern)
+        {
+            int colon = pattern.IndexOf(':');
+            return colon > 0 && EventSection(pattern[..colon]) is { } target && Absent(target);
+        }
+        return false;
+    }
+
+    /// <summary>The event pattern text at <c>$.rules[i].on</c> or <c>$.quality[i].on</c>, or null.</summary>
+    private string? PatternAt(string path)
+    {
+        var match = EventPath().Match(path);
+        if (!match.Success || !root.TryGetProperty(match.Groups[1].Value, out var list) || list.ValueKind != JsonValueKind.Array) return null;
+        int index = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        if (index >= list.GetArrayLength()) return null;
+        var item = list[index];
+        return item.ValueKind == JsonValueKind.Object && item.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.String ? on.GetString() : null;
+    }
+
+    [GeneratedRegex(@"^\$\.(rules|quality)\[(\d+)\]\.on$", RegexOptions.CultureInvariant)] private static partial Regex EventPath();
 }
 
 /// <summary>
