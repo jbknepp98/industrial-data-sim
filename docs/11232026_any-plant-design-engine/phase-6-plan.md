@@ -93,3 +93,15 @@ Commit ("3.0 phase 6: runtime integration"), then Phase 8 (Phase 7 may already b
 </post-verification>
 
 </plan>
+
+<implementation-note date="2026-11-23">
+Code and automated tests done in 82ac442 (full suite 1615 with `FLOWSIM_TEST_PG`, including the
+Postgres host resume test of ~180k points against the real database with PlanTest names). The
+registry columns `engine` and `tables_json` now exist on the real `flowsim_simulations` (writer
+owns it; additive); Gallo on 8480 stayed Live with no failures afterwards. **The live container
+items above move to Phase 9**, where approving a PlanTest design on a test container creates its
+Dataset and hosts it through `PlantHostingService` — the same runtime path, without hand-inserting
+web-registry rows. Known risk: the steel snapshot grows ~44 KB/day (3.97 MB at 30 d, 5.28 MB at
+60 d) from rule-updated rows kept for `row.*`/`lookup()`; documented in `docs/plant-simulation.md`,
+to be bounded before 3.0 release (Phase 11 check).
+</implementation-note>
