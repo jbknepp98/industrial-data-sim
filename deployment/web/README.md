@@ -138,6 +138,16 @@ It gets a Pulse token, reads the model catalog, sends one short test message
 and prints the model handle, the reply and the token usage. If it stops, its
 message names the Pulse setting to fix; rerun it after the fix.
 
+**Thinking support.** After the test message, the check sends two tiny probes
+(also metered by Pulse): one with adaptive thinking and one with a forced tool
+choice. It prints `thinkingSupported` and `forcedToolChoiceSupported`, and
+`GET /api/health` shows the same fields under `gage`. `false` is not an error:
+the plant-design calls then run without that option (the client leaves it out
+silently), which can make designs less thorough. `null` means a probe could
+not decide (for example Pulse throttled it); the next check or design call
+probes again. Some current models refuse forced tool choice by design, so
+`forcedToolChoiceSupported: false` is expected with them.
+
 Then start the page, and the database if you need it:
 
 ```bash

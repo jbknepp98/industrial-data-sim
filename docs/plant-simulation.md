@@ -1078,3 +1078,75 @@ Further rules:
 - **Sleep and power-cycle acceptance:** catch-up after a clock jump is covered
   by tests with a simulated clock; a real laptop sleep and a hard power loss
   in Docker are still to be run.
+
+## 3.0: Gage request options and design storage (phase 7)
+
+3.0 designs a plant in several model calls, each larger than an interview
+turn, and keeps every step (owner decision C1). Phase 7 adds the two pieces
+underneath; the design pipeline that uses them comes later.
+
+### Request options (`GageClient`)
+
+`GageMessageRequest` has two optional fields, each sent only when set:
+
+- `Thinking = GageThinking.Adaptive` sends `thinking: {"type": "adaptive"}`
+  (SDK: `MessageCreateParams.Thinking = new ThinkingConfigAdaptive()`).
+  `GageThinking.Off`, the default, sends no `thinking` field at all: newer
+  models refuse `{"type": "disabled"}`.
+- `ToolChoice = GageToolChoice.Auto` sends `{"type": "auto"}`;
+  `GageToolChoice.Tool(name)` sends `{"type": "tool", "name": ...}` (SDK:
+  `ToolChoiceAuto`, `ToolChoiceTool { Name }`). The named tool must be in
+  `Tools` (`gage.invalid_request` otherwise).
+
+Pulse's Gage proxy, or the model behind it, may refuse these fields. The
+client therefore probes once per client (per process for the web container),
+with two tiny separate requests, because the API refuses thinking and forced
+tool use together, so one combined probe could not tell which was refused.
+`plant gage-check` and the page's Gage check run the probes after the test
+message; a design call runs them first if no check has. Results:
+
+| Probe answer | Recorded as | Effect on later calls |
+| --- | --- | --- |
+| HTTP 200 (thinking); a reply that calls the named tool (forced choice) | supported | sent as asked |
+| HTTP 400 or 422; or a 200 whose reply did not call the tool (the proxy dropped `tool_choice`) | not supported | left out silently (no `tool_choice` behaves as `auto`) |
+| Anything else (429, timeout, unreachable) | undecided | a check still succeeds and reports `null`; a design call that needs the answer stops with that failure's `gage.*` explanation, and the next call probes again |
+
+A forced choice is also left out whenever thinking is sent. The results are
+reported as `thinkingSupported` and `forcedToolChoiceSupported` by
+`plant gage-check` and in `/api/health` under `gage`. Calls with
+`MaxTokens` above 32000 get a 15-minute SDK timeout instead of 10. Retries
+stay at 0: the design pipeline decides what to repeat.
+
+### Design storage (`IDesignStore`)
+
+`src/IndustrialDataSim.Interview/DesignStore.cs` holds `IDesignStore` with
+`InMemoryDesignStore` (tests, offline tools) and `PostgresDesignStore`. The
+Postgres store creates three simulator-owned tables in `flow_data_sim` on first
+use, under the same admission lock as the interview tables:
+
+| Table | One row per | Key columns |
+| --- | --- | --- |
+| `flowsim_designs` | design version | `id`, `interview_id`, `simulation`, `version` (1, 2, ... per interview), `status`, `created_utc`, `design_json`, `design_sha256`, `based_on`, `notes` |
+| `flowsim_design_stages` | model call of a stage | `design_id`, `seq` (order across stages), `stage`, `attempt` (1, 2, ... per stage), `started_utc`, `finished_utc`, `input_json`, `output_json`, `errors_json`, `usage_json` |
+| `flowsim_design_reviews` | realism review round | `design_id`, `round`, `findings_json`, `verdict`, `usage_json`, `created_utc` |
+
+Statuses: `drafting` → `reviewing` → `ready` or `failed` (`Finish`), then
+`ready` → `approved` (`MarkApproved`) and `ready`/`approved` → `superseded`
+(`MarkSuperseded`). `Finish` computes the SHA-256 of the design JSON; a null
+design JSON keeps what is stored. Stages and reviews are append-only; the
+design row is locked while appending, so concurrent appends get consecutive
+numbers. `based_on` links a design to the one it started from (it may belong
+to another interview); `interview_id` has no foreign key, so a design stays
+reusable if its interview is ever removed. JSON is stored as text, so it reads
+back byte for byte. Lists return summaries without the design JSON:
+`ListByInterview` (oldest version first) and `ListAll` (newest first, at most
+1000).
+
+Content rules: the store checks that every JSON value parses and stays under
+its limit (design 4 MB, other values 2 MB each); simulation names, verdicts and
+stage names are 1 to 64 characters and notes at most 4000. Callers store model
+inputs and outputs only, never credentials, and refer to uploaded files by
+attachment id instead of copying them. Error codes: `design_store.not_found`,
+`.invalid_input`, `.invalid_json`, `.too_large`, `.invalid_status`,
+`.duplicate`, `.based_on_missing`, `.database_unreachable`,
+`.database_unconfigured`.

@@ -56,12 +56,12 @@ Postgres (`FLOWSIM_TEST_PG`), versions increase, `based_on` links, concurrent ap
 
 <success-criteria>
 <automated-verification>
-- [ ] Build; `--filter "FullyQualifiedName~GageClient|DesignStore"`; full suite
+- [x] Build; `--filter "FullyQualifiedName~GageClient|DesignStore"`; full suite (41 filtered, 1318 total pass without FLOWSIM_TEST_PG/FLOWSIM_TEST_GAGE)
 </automated-verification>
 <end-to-end-verification>
-- [ ] Live probe against the Mac's Pulse (`FLOWSIM_TEST_GAGE=1`): report whether thinking and forced tool choice pass through
-- [ ] Create, append and read back a design with three stages and a review in the real Postgres test database; inspect the rows
-- [ ] Regression: interview tests unchanged
+- [ ] Live probe against the Mac's Pulse (`FLOWSIM_TEST_GAGE=1`): report whether thinking and forced tool choice pass through (not run by the implementer: `GageClientTests.LiveProbeOfRequestOptions`, owner's agent runs it)
+- [ ] Create, append and read back a design with three stages and a review in the real Postgres test database; inspect the rows (not run by the implementer: `DesignStoreTests` with `FLOWSIM_TEST_PG`, owner's agent runs it)
+- [x] Regression: interview tests unchanged (InterviewTests not edited; all pass)
 
 **Verification Agent Team** runs the items above and reports per item.
 </end-to-end-verification>
