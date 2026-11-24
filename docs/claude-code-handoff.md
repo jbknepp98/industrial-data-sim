@@ -20,11 +20,13 @@ from chat transcripts, env files or logs into code, prompts, logs or documents.
   [release-3.0.0-acceptance.md](release-3.0.0-acceptance.md). Plan and per-phase notes:
   [11232026_any-plant-design-engine/](11232026_any-plant-design-engine/plan.md) (phases
   1-11; the implementation notes record every live run).
-- **Waiting for the owner:** realism scores for the three live AI-designed plants
-  (`PlanTestSteel`, `PlanTestDC`, `PlanTestBio`, left running on the test container on
-  127.0.0.1:8481; acceptance A12), then approval to push, CI on the version commit, the
-  tag `v3.0.0-rc.1`, and switching 8480 and the Mini to the rc.1 image. After that,
-  remove the three PlanTest plants with their Datasets and the test container.
+- **Waiting for the owner:** realism scores for the live AI-designed plants `PlanTestDC`
+  and `PlanTestBio` (left running on the test container `flow-data-simulator-web-test` on
+  127.0.0.1:8481; acceptance A12). `PlanTestSteel` failed twice in its assets stage in the
+  rc.1 live run and was not built: decide whether to retry it (or fix the findings in the
+  phase 11 note first). Then approval to push, CI on the version commit `2d9f646`, the tag
+  `v3.0.0-rc.1`, and switching 8480 and the Mini to the rc.1 image. After that, remove the
+  PlanTest plants with their Datasets and the test container.
 - **Read first for 3.0:** `plan.md` and `phase-11-plan.md` in the plan folder,
   [plant-design-format.md](plant-design-format.md), and the "3.0 …" sections of
   [plant-simulation.md](plant-simulation.md) (engine, runtime, design pipeline, the
