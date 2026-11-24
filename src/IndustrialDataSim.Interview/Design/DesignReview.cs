@@ -219,6 +219,28 @@ public static class DesignReview
         return end < 0 ? rest : rest[..end];
     }
 
+    /// <summary>
+    /// One minor finding per story with events that have no <c>reveals</c> text. The demo
+    /// guide and the Summary explain each event with it; without it they fall back to a
+    /// generated line, which makes a thin guide. Minor: it never sends the design back on its
+    /// own, but the stories stage gets it with any revision and the user sees it.
+    /// </summary>
+    public static List<DesignFinding> StoryRevealFindings(PlantDesign design)
+    {
+        var findings = new List<DesignFinding>();
+        for (int s = 0; s < design.Stories.Count && findings.Count < MaxEngineFindings; s++)
+        {
+            var story = design.Stories[s];
+            var missing = story.Events.Where(e => string.IsNullOrWhiteSpace(e.Reveals)).Select(e => e.Id).ToList();
+            if (missing.Count == 0) continue;
+            findings.Add(new DesignFinding(DesignFinding.Minor, "stories", FormattableString.Invariant($"$.stories[{s}]"),
+                $"Story \"{story.Title}\" has {missing.Count} event{(missing.Count == 1 ? "" : "s")} without reveals ({string.Join(", ", missing)}): the demo guide will explain {(missing.Count == 1 ? "it" : "them")} with a generated line.",
+                "Give every event a reveals text: what the presenter opens (the tag or table), what changes there, and what it means for the audience.", "pipeline")
+            { OwnerStage = DesignStages.Stories.Id });
+        }
+        return findings;
+    }
+
     /// <summary>The review request's user message: the brief, the design and the preview with the engine's findings.</summary>
     /// <remarks>
     /// The design goes in compact JSON (no indentation): the reviewer reads it as data,

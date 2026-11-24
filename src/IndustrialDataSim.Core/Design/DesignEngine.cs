@@ -113,7 +113,7 @@ public sealed record DesignRuntimeIssue(string Code, string Path, DateTimeOffset
 /// The complete 3.0 engine state at <see cref="AtUtc"/>: every event at or after it is
 /// still pending, every earlier one has run. Resuming from it gives exactly the changes,
 /// segments and failures a straight run gives after <see cref="AtUtc"/>. <see cref="State"/>
-/// is versioned JSON; a snapshot of another <see cref="EngineVersion"/> is refused, never interpreted.
+/// is versioned JSON; a snapshot of a version <see cref="DesignEngine.CanResumeFrom"/> does not accept is refused, never interpreted.
 /// </summary>
 public sealed record DesignSnapshot(int EngineVersion, DateTimeOffset AtUtc, long ChangeSequence, string State);
 
@@ -211,7 +211,14 @@ public static class DesignEngine
     /// of another version is refused and the plant replays from its start. Separate from
     /// the 2.0 engine's <see cref="PlantEngine.EngineVersion"/>.
     /// </summary>
-    public const int EngineVersion = 3;
+    public const int EngineVersion = 4;
+
+    /// <summary>
+    /// The snapshot versions this engine resumes from. Version 4 changed only what a snapshot
+    /// keeps of old rule-written rows (keys, and the columns formulas can read); a version 3
+    /// snapshot holds a superset of that, so it still resumes exactly. Anything else is refused.
+    /// </summary>
+    public static bool CanResumeFrom(int snapshotVersion) => snapshotVersion is 3 or EngineVersion;
 
     /// <summary>
     /// Runs the design from its start, or from <paramref name="from"/>, to

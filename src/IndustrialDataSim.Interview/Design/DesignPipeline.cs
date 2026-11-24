@@ -666,6 +666,8 @@ public sealed partial class DesignPipeline(IInterviewModel model, IDesignStore s
         var engine = DesignReview.EngineFindings(design, preview);
         // KPIs the signals stage dropped (minor): stored with the round and shown to the reviewer.
         if (run.DroppedKpis.Count > 0) engine = [.. engine, .. run.DroppedKpis];
+        // Story events without reveals (minor): the guide would be thin.
+        engine = [.. engine, .. DesignReview.StoryRevealFindings(design)];
         (string Verdict, string Summary, List<DesignFinding> Findings, InterviewUsage Usage, int Calls) answer;
         try
         {

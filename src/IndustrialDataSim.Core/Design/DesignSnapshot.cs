@@ -5,7 +5,7 @@ using IndustrialDataSim.Core.Plant.Shared;
 
 namespace IndustrialDataSim.Core.Design;
 
-// Snapshots of the 3.0 engine (DesignEngine.EngineVersion 3).
+// Snapshots of the 3.0 engine (DesignEngine.EngineVersion 4; version 3 snapshots still resume).
 //
 // A snapshot holds everything a resumed run needs to continue exactly as a straight run
 // would: every pending event with its ordering key, every random stream position (one
@@ -28,6 +28,8 @@ namespace IndustrialDataSim.Core.Design;
 // lookup() read any row; signals read rows as of their instant), each rule's firing
 // count, each quality check's counters, armed story holds and open quality holds.
 // Pending story events, story failure retries, timers and hold releases are events.
+// Since version 4: rows outside the window keep only their key, or the columns formulas
+// can read (DesignTimeline.CaptureTable), so the snapshot no longer grows with row values.
 internal sealed partial class DesignSimulation
 {
     private sealed record StateDto(
@@ -126,8 +128,8 @@ internal sealed partial class DesignSimulation
 
     public static DesignSimulation Restore(PlantDesign design, DateTimeOffset end, DesignSnapshot snapshot)
     {
-        if (snapshot.EngineVersion != DesignEngine.EngineVersion)
-            throw new DesignSnapshotException($"The snapshot was written by 3.0 engine version {snapshot.EngineVersion}; this engine is version {DesignEngine.EngineVersion}. Replay the plant from its start.");
+        if (!DesignEngine.CanResumeFrom(snapshot.EngineVersion))
+            throw new DesignSnapshotException($"The snapshot was written by 3.0 engine version {snapshot.EngineVersion}; this engine is version {DesignEngine.EngineVersion} and resumes from versions 3 and {DesignEngine.EngineVersion} only. Replay the plant from its start.");
         StateDto state;
         try { state = JsonSerializer.Deserialize<StateDto>(snapshot.State, SnapshotJson) ?? throw new JsonException("empty"); }
         catch (JsonException) { throw new DesignSnapshotException("The snapshot state is not valid 3.0 snapshot JSON. Replay the plant from its start."); }

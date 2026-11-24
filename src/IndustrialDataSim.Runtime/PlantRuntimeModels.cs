@@ -47,6 +47,14 @@ public static class PlantRuntimeModels
         _ => 0
     };
 
+    /// <summary>True when this engine resumes from a snapshot of that version (the design engine also reads its older version 3).</summary>
+    public static bool CanResumeFrom(string engine, int snapshotVersion) => engine switch
+    {
+        PlantEngines.Plant => snapshotVersion == PlantEngine.EngineVersion,
+        PlantEngines.Design => DesignEngine.CanResumeFrom(snapshotVersion),
+        _ => false
+    };
+
     private static RuntimeFailure StoredModelInvalid(string advice) =>
         new("plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator. " + advice);
 

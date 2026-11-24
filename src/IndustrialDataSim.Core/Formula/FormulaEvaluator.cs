@@ -369,6 +369,10 @@ public sealed class CompiledFormula
     public bool ReadsRow { get; init; }
     /// <summary>Tables the formula reads with lookup().</summary>
     public IReadOnlyList<string> LookupTables { get; init; } = [];
+    /// <summary>Columns the formula reads as row.* (of the table its rule writes).</summary>
+    public IReadOnlyList<string> RowColumns { get; init; } = [];
+    /// <summary>Table columns the formula reads with lookup() or latest().</summary>
+    public IReadOnlyList<FormulaColumnRead> TableColumnReads { get; init; } = [];
 
     internal FormulaNode Body { get; }
     internal FormulaNode? Fallback { get; }
@@ -391,3 +395,6 @@ public sealed class CompiledFormula
 
 /// <summary>A <c>signal("tag")</c> read and its column, for dependency ordering and cycle messages.</summary>
 public sealed record FormulaSignalReference(string Tag, int Column);
+
+/// <summary>A table column a formula reads with lookup() or latest().</summary>
+public sealed record FormulaColumnRead(string Table, string Column);

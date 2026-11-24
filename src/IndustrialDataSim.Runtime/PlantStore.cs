@@ -466,7 +466,7 @@ public sealed class PlantStore : IDisposable
         var snapshot = new RuntimeSnapshot(reader.GetInt32(1), reader.GetFieldValue<DateTimeOffset>(0).ToUniversalTime(), reader.GetInt64(3), reader.GetString(4));
         int expected = PlantRuntimeModels.SnapshotVersionOf(registration.Engine);
         if (reader.GetString(6) != registration.Engine) return (null, $"it was written by the {reader.GetString(6)} engine, and this plant runs on the {registration.Engine} engine");
-        if (snapshot.EngineVersion != expected) return (null, $"it was written by engine version {snapshot.EngineVersion}, and this is version {expected}");
+        if (!PlantRuntimeModels.CanResumeFrom(registration.Engine, snapshot.EngineVersion)) return (null, $"it was written by engine version {snapshot.EngineVersion}, and this is version {expected}");
         if (reader.GetString(2) != registration.ModelSha256) return (null, "it belongs to a different model");
         if (reader.GetString(5) != Sha256(snapshot.State)) return (null, "its state is damaged");
         if (snapshot.ChangeSequence > registration.AppliedSequence) return (null, "it is ahead of the rows in the database");

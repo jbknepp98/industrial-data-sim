@@ -10,12 +10,12 @@ public sealed record DesignBufferLevel(string Buffer, string Material, string Un
 public sealed record DesignAssetNow(string Asset, string State, StateCategory Category, DateTimeOffset SinceUtc);
 
 /// <summary>
-/// What a 3.0 plant has done so far, worked out by running its design offline from the
-/// plant start to <see cref="ThroughUtc"/> (the stored anchor reproduces exactly the
-/// history the live plant wrote): KPI values, buffer levels, each area's utilization and
-/// downtime, and the story moments with the time each actually showed. The plant browser's
-/// Summary and the demo guide read it; Postgres and Historian stay the source for rows
-/// and tag values.
+/// What a 3.0 plant has done, worked out by running its design offline up to
+/// <see cref="ThroughUtc"/> (the stored anchor reproduces exactly the history the live plant
+/// wrote): KPI values, buffer levels, each area's utilization and downtime over the run from
+/// <see cref="FromUtc"/>, and the story moments with the time each actually showed. The plant
+/// browser's Summary and the demo guide read it; Postgres and Historian stay the source for
+/// rows and tag values.
 /// </summary>
 public sealed record DesignInsight(
     DateTimeOffset ThroughUtc,
@@ -28,16 +28,25 @@ public sealed record DesignInsight(
     IReadOnlyList<DesignStoryMoment> Moments,
     int Failures)
 {
-    /// <summary>Runs the design to <paramref name="throughUtc"/> and reads the insight off the run.</summary>
+    /// <summary>
+    /// Where the run behind the areas and failure count started: the plant start, or a
+    /// checkpoint when the plant is older than <see cref="DesignInsights.Window"/>.
+    /// </summary>
+    public DateTimeOffset FromUtc { get; init; }
+
+    /// <summary>Runs the design from its start to <paramref name="throughUtc"/> and reads the insight off the run.</summary>
     public static DesignInsight Compute(PlantDesign design, DateTimeOffset throughUtc, DateTimeOffset nowUtc)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var end = throughUtc > design.StartUtc.AddMinutes(1) ? throughUtc : design.StartUtc.AddMinutes(1);
-        var run = DesignEngine.Run(design, end);
+        var run = DesignEngine.Run(design, EndOf(design, throughUtc));
         return FromRun(run, nowUtc, watch.Elapsed);
     }
 
-    /// <summary>The insight of a finished run (from the plant start to its end).</summary>
+    /// <summary>The end of an insight run: the delivery point, but at least a minute after the plant start.</summary>
+    internal static DateTimeOffset EndOf(PlantDesign design, DateTimeOffset throughUtc) =>
+        throughUtc > design.StartUtc.AddMinutes(1) ? throughUtc : design.StartUtc.AddMinutes(1);
+
+    /// <summary>The insight of a finished run (from the plant start, or a snapshot, to its end).</summary>
     public static DesignInsight FromRun(DesignRun run, DateTimeOffset nowUtc, TimeSpan runTime)
     {
         var design = run.Design;
@@ -51,26 +60,50 @@ public sealed record DesignInsight(
         var assets = run.Segments.GroupBy(s => s.Asset, StringComparer.Ordinal)
             .Select(g => g.OrderBy(s => s.Start).Last())
             .Select(s => new DesignAssetNow(s.Asset, s.State, s.Category, s.Start)).ToList();
-        return new DesignInsight(run.EndUtc, nowUtc, runTime, kpis, buffers, assets, DesignPreview.Areas(run), run.StoryMoments, run.Failures.Count);
+        return new DesignInsight(run.EndUtc, nowUtc, runTime, kpis, buffers, assets, DesignPreview.Areas(run), run.StoryMoments, run.Failures.Count)
+        {
+            FromUtc = run.StartUtc
+        };
     }
 }
 
 /// <summary>
-/// One <see cref="DesignInsight"/> per 3.0 plant, kept for <see cref="MaxAge"/>. Computing
-/// it runs the plant's whole history again (about 3 s for 30 days of the steel example,
-/// and growing with the plant's age), so the Summary's 15-second refresh must not repeat
-/// it: concurrent readers of one plant wait for a single computation and share it. The
-/// key includes the stored model's hash and anchor, so a rebuilt plant never reads the
-/// insight of the plant it replaced.
+/// One <see cref="DesignInsight"/> per 3.0 plant, kept for <see cref="MaxAge"/>, so the
+/// Summary's 15-second refresh does not rerun the engine: concurrent readers of one plant
+/// wait for a single computation and share it. The key includes the stored model's hash and
+/// anchor, so a rebuilt plant never reads the insight of the plant it replaced.
+///
+/// Cost bound. Rerunning a plant's whole history grows with its age (steel: about 3 s at 30
+/// days, 5.6 s at 90 days). So once a plant is older than <see cref="Window"/> plus a day,
+/// each computation also captures an engine snapshot (a checkpoint) at the window's start,
+/// and the next one resumes from it: a refresh runs about <see cref="Window"/> plus at most
+/// <see cref="CheckpointStep"/> of history whatever the plant's age. Only the first
+/// computation after the web process starts replays from the plant start. Resuming is exact
+/// (the engine's snapshot guarantee), so values are those of a full run wherever they read
+/// only the window: buffer levels and asset states at the end, and KPIs whose aggregate
+/// windows are at most 30 days (KPI windows are written in the design; longer ones read only
+/// the window). Areas and the failure count cover the run from <see cref="DesignInsight.FromUtc"/>.
+/// Story moments seen by any earlier computation are kept, so moments before the checkpoint
+/// still show with the time they happened.
 /// </summary>
 public sealed class DesignInsights(Func<DateTimeOffset> clock)
 {
     public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(5);
 
+    /// <summary>How much history a refresh of an older plant reruns (the longest KPI window the examples use is 30 days).</summary>
+    public static readonly TimeSpan Window = TimeSpan.FromDays(30);
+
+    /// <summary>How far the checkpoint may fall behind the window's start before a new one is captured.</summary>
+    public static readonly TimeSpan CheckpointStep = TimeSpan.FromDays(1);
+
     private sealed class Entry
     {
         public readonly object Gate = new();
         public DesignInsight? Value;
+        /// <summary>An engine snapshot at or before the window's start, from an earlier computation.</summary>
+        public DesignSnapshot? Checkpoint;
+        /// <summary>Every story moment seen so far, by story and event.</summary>
+        public readonly Dictionary<(string Story, string Event), DesignStoryMoment> Moments = [];
     }
 
     private readonly ConcurrentDictionary<string, Entry> cache = new(StringComparer.Ordinal);
@@ -86,8 +119,26 @@ public sealed class DesignInsights(Func<DateTimeOffset> clock)
         {
             var now = clock();
             if (entry.Value is { } cached && now - cached.ComputedUtc < MaxAge && cached.ThroughUtc <= throughUtc) return cached;
-            entry.Value = DesignInsight.Compute(design, throughUtc, now);
+            entry.Value = Compute(entry, design, throughUtc, now);
             return entry.Value;
         }
+    }
+
+    /// <summary>Runs from the checkpoint when it is at or before the window's start, else from the plant start; moves the checkpoint forward.</summary>
+    private static DesignInsight Compute(Entry entry, PlantDesign design, DateTimeOffset throughUtc, DateTimeOffset now)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var end = DesignInsight.EndOf(design, throughUtc);
+        var windowStart = end - Window;
+        // A checkpoint after the window's start (the delivery point moved back, which a rebuild would key apart anyway) is not used.
+        var from = entry.Checkpoint is { } checkpoint && checkpoint.AtUtc <= windowStart ? checkpoint : null;
+        var runStart = from?.AtUtc ?? design.StartUtc;
+        DateTimeOffset? capture = windowStart > runStart + CheckpointStep ? windowStart : null;
+        var run = DesignEngine.Run(design, end, from, capture);
+        if (run.Snapshot is { } snapshot) entry.Checkpoint = snapshot;
+        foreach (var moment in run.StoryMoments) entry.Moments[(moment.Story, moment.Event)] = moment;
+        var insight = DesignInsight.FromRun(run, now, watch.Elapsed);
+        var moments = entry.Moments.Values.OrderBy(m => m.PlannedUtc).ThenBy(m => m.Story, StringComparer.Ordinal).ThenBy(m => m.Event, StringComparer.Ordinal).ToList();
+        return insight with { Moments = moments };
     }
 }

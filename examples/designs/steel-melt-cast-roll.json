@@ -593,12 +593,16 @@
       "events": [
         { "id": "lube_drift", "at": "-21d", "kind": "hidden_cause", "target": "Roll.FM1.ChockLubePressureBar",
           "parameters": { "offset": -1.4, "rampHours": 288 }, "reveals": "Chock oil-air lubrication pressure has drifted down since the pump seal change." },
-        { "id": "first_failure", "at": "-14d6h", "kind": "fail", "target": "fm1_work_roll_bearing" },
+        { "id": "first_failure", "at": "-14d6h", "kind": "fail", "target": "fm1_work_roll_bearing",
+          "reveals": "FM1 trips on the F3 work-roll chock bearing: a downtime event and a corrective work order open, and slabs start to pile up in the slab yard." },
         { "id": "mold_wobble", "at": "-12d", "kind": "red_herring", "target": "Cast.CC1.MoldLevelMm",
           "parameters": { "amplitude": 6, "periodMinutes": 7, "hours": 10 }, "reveals": "Mold-level swings come from slide-gate wear on CC1 and are unrelated to FM1." },
-        { "id": "second_failure", "at": "-8d3h", "kind": "fail", "target": "fm1_work_roll_bearing" },
-        { "id": "vibration_rise", "at": "-3d", "kind": "degrade", "target": "fm1_work_roll_bearing" },
-        { "id": "third_failure", "at": "-1d4h", "kind": "fail", "target": "fm1_work_roll_bearing" },
+        { "id": "second_failure", "at": "-8d3h", "kind": "fail", "target": "fm1_work_roll_bearing",
+          "reveals": "The same bearing fails again six days later; the work order history shows the same failure code and a bearing swap each time." },
+        { "id": "vibration_rise", "at": "-3d", "kind": "degrade", "target": "fm1_work_roll_bearing",
+          "reveals": "F3 chock vibration climbs for three days before the next trip, an early warning nobody acted on." },
+        { "id": "third_failure", "at": "-1d4h", "kind": "fail", "target": "fm1_work_roll_bearing",
+          "reveals": "The third failure in two weeks: lined up against the lubrication pressure trend, every failure follows the pressure drift, not the mold-level swings." },
         { "id": "rca_request", "at": "-2h", "kind": "note", "target": "FM1", "reveals": "The reliability engineer opens a root-cause investigation on F3." }
       ]
     }

@@ -29,7 +29,7 @@ The milestones so far:
    in-container hosting, and the packaged image (interview front-end plan,
    phases 1–8, November 22, 2026).
 
-## 3.0 plant designs (in progress)
+## 3.0 plant designs (3.0.0-rc.1)
 
 PlantSim 3.0 adds a second engine that runs a **plant design**: a structured
 description of any plant (steel, a data center hall, a biologics suite), written by
@@ -1284,6 +1284,13 @@ tag names a real site would use; stories that fit the audience and its pains and
 discoverable in the data; nothing from other industries. A cut-off or unusable review is
 asked again once.
 
+Two minor **pipeline findings** are added beside the engine's, never blocking on their
+own: KPIs the signals stage could not fix and that were dropped, and (3.0.0-rc.1) each
+story with events that have no `reveals` text (`DesignReview.StoryRevealFindings`, owner
+the stories stage, path `$.stories[i]`): the demo guide and the Summary explain each event
+with it, and fall back to a generated line without it. The stories stage prompt asks for
+`reveals` on every event: what the presenter opens, what changes there and what it means.
+
 The review message also lists the core tables (always present, written by the engine),
 and each reviewer finding may name an `owner_stage` (`outline`, `assets`, `tables`,
 `signals`, `stories`): the stage that must change, which is the one that defines what is
@@ -1658,9 +1665,20 @@ showed are not stored anywhere, so the page runs the design offline from the pla
 to the delivery point (min(tag cursor, now)) with the stored anchor, which reproduces
 exactly the history the live plant wrote. The result is cached per plant for 5 minutes,
 keyed by simulation, model hash and anchor (a rebuilt plant never reads the old one);
-concurrent readers wait for one computation. Cost: the whole history each time (about
-3 s for 30 days of the steel example in tests), growing with the plant's age; the
-Summary refreshes every 15 s and reads the cache.
+concurrent readers wait for one computation. The Summary refreshes every 15 s and reads
+the cache.
+
+Cost bound (3.0.0-rc.1). Rerunning the whole history grows with the plant's age (steel
+example: 3.2 s at 30 days, 4.8 s at 90 days, 11.4 s at 180 days). Once a plant is older
+than 31 days, each computation also captures an engine snapshot (a checkpoint) at 30 days
+before the delivery point, and the next computation resumes from it, so a refresh reruns
+30 days plus at most one day whatever the plant's age: steel 1.6-2.0 s at 90 and 180 days,
+data center 0.6 s, biologics 0.01 s (measured, `DesignInsights`, in tests). Only the first
+computation after the web process starts replays from the plant start. Resuming is exact,
+so buffer levels, asset states and KPIs whose aggregate windows are at most 30 days equal a
+full replay's (tested); a KPI with a longer window reads only the last 30 days. Areas and
+the failure count cover the run from the checkpoint (`FromUtc`). Story moments any earlier
+computation saw are kept, so moments before the checkpoint still show when they happened.
 
 **The Summary page** has the 2.0 layout: a paragraph in the plant's own words (the site's
 description, what it makes from the audience, areas and assets, materials, rows so far
@@ -2049,10 +2067,11 @@ counters, the instant flows are settled to and planted repair times. Since versi
 also the last 74 hours of the timeline (what a resumed run's tags and engine-time
 `mean()`/`integral()` can still read: two replay days plus a 24-hour window), each
 rule's firing count, each check's counters, armed story holds and open quality holds,
-and rows by what can still read them: every row (current values plus the window's
-versions) of tables that update rules change or formulas `lookup()`, every key of other
-tables insert rules write (a duplicate must still be found), and only recent rows of
-the rest. Pending story events, story failure retries, timers and hold releases are
+and rows by what can still read them: every key, the window's rows with their versions
+and, for older rows, the columns formulas can read (`row.*` of the table's update rules,
+`lookup()`/`latest()` columns; since version 4) of tables that update rules change or
+formulas `lookup()`, every key of other tables insert rules write (a duplicate must
+still be found), and only recent rows of the rest. Pending story events, story failure retries, timers and hold releases are
 events. Resuming from a snapshot taken at any instant gives exactly the changes,
 segments, failures, warnings, occurrences, buffer segments, operation records, lots,
 orders, demand records, totals, rule writes, quality results, story moments and tag
@@ -2060,9 +2079,9 @@ values of a straight run after it (tested at random instants, including mid-outa
 for all three proving designs). A snapshot of another engine version or another design
 (different seed, start, assets, failure modes, people, plans, buffers, operations,
 demand, rules, checks, tags or stories) is refused with `DesignSnapshotException`; the
-caller replays from the start. A 30-day steel snapshot is about 4 MB of JSON (most of
-it buffer segments and the slab rows a rule updates); data center about 0.15 MB,
-biologics 0.06 MB.
+caller replays from the start. A 30-day steel snapshot is about 3.2 MB of JSON (most of
+it buffer segments, recent lots and genealogy, and every key of the rule-written tables;
+see "Snapshot size" below); data center about 0.15 MB, biologics 0.06 MB.
 
 ### For the runtime (engine view; see 3.0 runtime below)
 
@@ -2150,16 +2169,19 @@ plant sync|status|run|remove …                 as for 2.0 plants; work for eit
 prints row counts. `build` follows the same admission rules as `plant build` and
 prints the tables it created.
 
-**Snapshot size (measured, steel).** The 3.0 snapshot keeps the last 74 hours of the
-timeline plus every row of the tables rules update or `lookup()` reads (rules may
-update or read any row by key) and the keys of tables rules insert into (to refuse
-duplicate keys). For steel that is 3.97 MB after 30 days and 5.28 MB after 60 days
-(slabs, a rule-updated table, is most of the growth: 4,770 rows, then 9,543), so it
-grows by about 44 KB a day, roughly 16 MB a year; data center 0.15 then 0.16 MB,
-biologics 0.05 MB both times. Resuming from the 60-day snapshot and running an hour
-takes about 0.25 s. This is linear growth, not a leak, but it is unbounded: a
-steel plant hosted for a year writes a ~20 MB snapshot every hour and parses it every
-cycle. Bounding it needs the engine to know which rows a rule can still reach (for
-example a retention per rule-updated table); that is an engine change left for a
-later phase and tracked as a risk.
+**Snapshot size (measured, steel).** Snapshot version 3 kept the last 74 hours of the
+timeline plus every row's values of the tables rules update or `lookup()` reads, and grew
+by about 44 KB a day (3.97 MB at 30 days, 5.28 MB at 60, 6.55 MB at 89; roughly 16 MB a
+year), mostly the slab rows a rule updates. **Version 4 (3.0.0-rc.1)** keeps every key of
+those tables (in first-write order) but, for rows not changed in the window, only the
+columns a formula can still read: the update rules' `row.*` columns of that table and
+every `lookup()`/`latest()` column; a row no formula reads is kept by key alone. Steel:
+3.16 MB at 30 days, 3.48 MB at 60, 3.69 MB at 89, so about 9 KB a day (keys), roughly
+6 MB after a year; data center and biologics are unchanged (under 0.2 MB). Resuming is
+still exact (tested from 12- and 45-day snapshots of steel, besides the fixture
+theories). A version 3 snapshot holds a superset of what version 4 keeps, so the engine
+still resumes from it exactly (`DesignEngine.CanResumeFrom`; the store accepts 3 and 4
+for engine `design`); any other version is refused and the plant replays from its start.
+The limit the release states: a 90-day steel snapshot is 3.7 MB, well under the 8 MB
+bound; a design whose rules insert many rows per hour grows by one key per row.
 

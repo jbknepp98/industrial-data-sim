@@ -406,18 +406,24 @@ internal sealed partial class DesignSimulation
             var types = TableColumns(table.Table).Columns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
             var columns = table.Columns;
             var history = new TableHistory { Inserts = table.Inserts };
+            var kept = new Dictionary<string, List<RowVersion>>(StringComparer.Ordinal);
             foreach (var row in table.Rows)
             {
-                history.Order.Add(row.Key);
+                // A row with no versions (version 3 snapshots) is kept by key only.
+                if (row.Versions.Count == 0) continue;
+                kept[row.Key] = row.Versions.Select(v => new RowVersion
+                {
+                    At = v.At,
+                    Columns = columns.Select((c, i) => (Column: c, Value: v.Values[i] is System.Text.Json.JsonElement json ? FromJson(json, types.GetValueOrDefault(c)) : v.Values[i]))
+                        .Where(c => c.Value is not null).ToDictionary(c => c.Column, c => c.Value, StringComparer.Ordinal)
+                }).ToList();
+            }
+            // Version 4 lists every kept key in first-write order in Keys; version 3 listed every row in Rows.
+            foreach (string key in table.Keys ?? table.Rows.Select(r => r.Key).ToList())
+            {
+                history.Order.Add(key);
                 // A row kept by key only (see CaptureTable) has one empty version: it exists, its values are not needed.
-                history.Rows[row.Key] = row.Versions.Count == 0
-                    ? [new RowVersion { At = DateTimeOffset.MinValue }]
-                    : row.Versions.Select(v => new RowVersion
-                    {
-                        At = v.At,
-                        Columns = columns.Select((c, i) => (Column: c, Value: v.Values[i] is System.Text.Json.JsonElement json ? FromJson(json, types.GetValueOrDefault(c)) : v.Values[i]))
-                            .Where(c => c.Value is not null).ToDictionary(c => c.Column, c => c.Value, StringComparer.Ordinal)
-                    }).ToList();
+                history.Rows[key] = kept.TryGetValue(key, out var versions) ? versions : [new RowVersion { At = DateTimeOffset.MinValue }];
             }
             tables[table.Table] = history;
         }
@@ -426,11 +432,18 @@ internal sealed partial class DesignSimulation
     /// <summary>
     /// What a snapshot keeps of a table, by what can still read it after the snapshot:
     ///   full   tables that update rules change (row.* reads any row) or that formulas read
-    ///          with lookup(): every row's current values, plus their versions of the window;
+    ///          with lookup(): every row's key; for rows changed in the window (or the latest
+    ///          inserted) all their values and the window's versions; for older rows only the
+    ///          current values of the columns a formula can read (the update rules' row.*
+    ///          columns and the lookup()/latest() columns), or the key alone when no formula
+    ///          reads any column of the table;
     ///   keys   other tables that insert rules write: every key (a duplicate insert must be
     ///          reported after a resume too), values only for rows changed in the window;
     ///   window every other table: rows changed in the window and the latest inserted row.
-    /// So a snapshot grows with the rule-written tables, not with every engine row.
+    /// Keys are listed once per table in first-write order (an update whose key reads row.*
+    /// visits rows in that order). So a snapshot grows by one key per rule-written row, not
+    /// by the rows' values (snapshot version 4; version 3 kept every value of full tables:
+    /// 6.55 MB for a steel plant 89 days old, now 3.69 MB).
     /// </summary>
     private TableDto CaptureTable(string name, TableHistory history, DateTimeOffset from)
     {
@@ -438,6 +451,8 @@ internal sealed partial class DesignSimulation
         var inserts = history.Inserts.FindLastIndex(i => i.At < from) is var before and >= 0 ? history.Inserts.Skip(before).ToList() : history.Inserts.ToList();
         var latestKeys = inserts.Select(i => i.Key).ToHashSet(StringComparer.Ordinal);
         var kind = retention.GetValueOrDefault(name, TableRetention.Window);
+        var readable = readableColumns!.GetValueOrDefault(name) ?? [];
+        var keys = new List<string>();
         var rows = new List<RowDto>();
         // Values are kept as arrays in the order of the table's columns, so column names are written once per table.
         var columns = TableColumns(name).Columns.Select(c => c.Name).ToList();
@@ -446,19 +461,26 @@ internal sealed partial class DesignSimulation
             var versions = history.Rows[key];
             bool recent = versions[^1].At >= from || latestKeys.Contains(key);
             if (!recent && kind == TableRetention.Window) continue;
-            var kept = !recent && kind == TableRetention.Keys ? [] : versions.Skip(Math.Max(0, versions.FindLastIndex(v => v.At < from))).ToList();
-            rows.Add(new RowDto
+            keys.Add(key);
+            if (recent)
             {
-                Key = key,
-                Versions = kept.Select(v => new VersionDto { At = v.At, Values = columns.Select(c => v.Columns.GetValueOrDefault(c)).ToList() }).ToList()
-            });
+                var window = versions.Skip(Math.Max(0, versions.FindLastIndex(v => v.At < from)));
+                rows.Add(new RowDto { Key = key, Versions = window.Select(v => new VersionDto { At = v.At, Values = columns.Select(c => v.Columns.GetValueOrDefault(c)).ToList() }).ToList() });
+            }
+            else if (kind == TableRetention.Full && readable.Count > 0)
+            {
+                // Only the readable columns of the row's current values: nothing else can read an old row.
+                var current = versions[^1];
+                rows.Add(new RowDto { Key = key, Versions = [new VersionDto { At = current.At, Values = columns.Select(c => readable.Contains(c) ? current.Columns.GetValueOrDefault(c) : null).ToList() }] });
+            }
         }
-        return new TableDto { Table = name, Columns = columns, Inserts = inserts, Rows = rows };
+        return new TableDto { Table = name, Columns = columns, Inserts = inserts, Keys = keys, Rows = rows };
     }
 
     private enum TableRetention { Window, Keys, Full }
 
     private Dictionary<string, TableRetention>? retention;
+    private Dictionary<string, HashSet<string>>? readableColumns;
 
     private Dictionary<string, TableRetention> ComputeRetention()
     {
@@ -466,6 +488,27 @@ internal sealed partial class DesignSimulation
         foreach (var rule in design.Rules.Where(r => r.Action == RuleAction.Insert)) result[rule.Table] = TableRetention.Keys;
         foreach (var rule in design.Rules.Where(r => r.Action == RuleAction.Update)) result[rule.Table] = TableRetention.Full;
         foreach (var table in formulas.ByPath.Values.SelectMany(f => f.LookupTables)) result[table] = TableRetention.Full;
+        readableColumns = ComputeReadableColumns();
+        return result;
+    }
+
+    /// <summary>
+    /// Per table, the columns any formula can read from a row other than the one it is
+    /// writing: row.* in an update rule of that table (key, when and set) and every
+    /// lookup()/latest() column.
+    /// </summary>
+    private Dictionary<string, HashSet<string>> ComputeReadableColumns()
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        HashSet<string> Of(string table) => result.TryGetValue(table, out var set) ? set : result[table] = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rule in design.Rules.Where(r => r.Action == RuleAction.Update))
+        {
+            var ruleFormulas = new List<FormulaText> { rule.Key };
+            if (rule.When is { } when) ruleFormulas.Add(when);
+            ruleFormulas.AddRange(rule.Set.Values);
+            foreach (var formula in ruleFormulas) Of(rule.Table).UnionWith(formulas.Get(formula).RowColumns);
+        }
+        foreach (var read in formulas.ByPath.Values.SelectMany(f => f.TableColumnReads)) Of(read.Table).Add(read.Column);
         return result;
     }
 
@@ -497,6 +540,9 @@ internal sealed partial class DesignSimulation
         public string Table { get; set; } = "";
         public List<string> Columns { get; set; } = [];
         public List<InsertMark> Inserts { get; set; } = [];
+        /// <summary>Every kept key in first-write order (version 4; null in version 3, where Rows held every row).</summary>
+        public List<string>? Keys { get; set; }
+        /// <summary>Rows kept with values (see CaptureTable).</summary>
         public List<RowDto> Rows { get; set; } = [];
     }
 

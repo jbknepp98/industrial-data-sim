@@ -394,6 +394,7 @@ internal sealed partial class FormulaBinder
         if (!info.Columns.TryGetValue(name, out var columnInfo))
             return Error("design.formula.unknown_reference", column, $"Table {table} has no column with this name." + Suggest(name, info.Columns.Keys));
         UsesRow = true;
+        RowColumns.Add(name);
         return new ReferenceNode(ColumnType(columnInfo), column, f => f.Context.Row(name));
     }
 
@@ -502,6 +503,7 @@ internal sealed partial class FormulaBinder
             return Error("design.formula.type", call.Arguments[1].Column, $"The key of {table.Name} is {keyType.Explain()}, but this is {key.Type.Explain()}.");
         string name = table.Name;
         LookupTables.Add(name);
+        TableColumnReads.Add(new FormulaColumnRead(name, column));
         var read = new CallNode(ColumnType(info), call.Column, [key], (f, v) =>
             f.Context.Lookup(name, v[0], column) ?? FormulaValue.Fail(FormattableString.Invariant($"Column {call.Column}: no row of {name} has this key. Give lookup a default as its fourth argument.")));
         return WithDefault(read, call.Arguments.Count == 4 ? call.Arguments[3] : null, call.Column, "lookup");
@@ -513,6 +515,7 @@ internal sealed partial class FormulaBinder
             return Error("design.formula.type", call.Column, "latest takes the table and the column, and an optional default: latest(\"rolling_schedule\", \"width_mm\", 1250).");
         if (TableColumn(call.Arguments[0], call.Arguments[1]) is not ({ } table, { } column, { } info)) return new PoisonNode(call.Column);
         string name = table.Name;
+        TableColumnReads.Add(new FormulaColumnRead(name, column));
         var read = new ReferenceNode(ColumnType(info), call.Column, f =>
             f.Context.Latest(name, column) ?? FormulaValue.Fail(FormattableString.Invariant($"Column {call.Column}: {name} has no rows yet. Give latest a default as its third argument.")));
         return WithDefault(read, call.Arguments.Count == 3 ? call.Arguments[2] : null, call.Column, "latest");

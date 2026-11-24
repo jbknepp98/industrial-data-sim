@@ -1125,6 +1125,45 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(3, chips.OfType<JsonObject>().First(c => c["stage"]!.GetValue<string>() == "signals")["attempts"]!.GetValue<int>());
     }
 
+    /// <summary>
+    /// The stories stage is asked for reveals on every event; an event that still has none
+    /// is a minor pipeline finding for the stories stage (the guide would explain it with a
+    /// generated line), shown to the reviewer, and the design still passes.
+    /// </summary>
+    [Fact]
+    public async Task StoryEventsWithoutRevealsAreAskedForAndListedAsAMinorFinding()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, _, _) =>
+            {
+                if (tool != "submit_stories") return null;
+                var stories = SteelStages()[tool];
+                foreach (var e in stories["stories"]![0]!["events"]!.AsArray().Where(e => e!["id"]!.GetValue<string>() is "first_failure" or "third_failure"))
+                    e!.AsObject().Remove("reveals");
+                return Submit(tool, stories);
+            }
+        };
+        var store = new InMemoryDesignStore();
+        var outcome = await Pipeline(model, store).RunAsync(SteelRequest());
+
+        var storiesRequest = model.Requests.First(r => r.ToolChoice?.ToolName == "submit_stories");
+        Assert.Contains("Write `reveals` on every event", storiesRequest.System);
+        Assert.DoesNotContain("Write `reveals` on every event", model.Requests.First(r => r.ToolChoice?.ToolName == "submit_signals").System);
+
+        Assert.Equal(DesignStatus.Ready, outcome.Status);
+        Assert.Equal(DesignReviewResult.Pass, outcome.LastReview!.Verdict);
+        var finding = Assert.Single(outcome.LastReview.Findings, f => f.Source == "pipeline");
+        Assert.Equal((DesignFinding.Minor, "stories", "stories", "$.stories[0]"), (finding.Severity, finding.Section, finding.OwnerStage, finding.Path));
+        Assert.Contains("2 events without reveals (first_failure, third_failure)", finding.Problem);
+        string reviewInput = FirstText(model.Requests.Last(r => r.ToolChoice?.ToolName == DesignPrompts.ReviewToolName));
+        Assert.Contains("without reveals", reviewInput);
+
+        // The example designs explain every event.
+        foreach (var name in DesignFixtures.Names)
+            Assert.Empty(DesignReview.StoryRevealFindings(DesignFixtures.Load(DesignFixtures.Json(name))));
+    }
+
     [Fact]
     public async Task AStageWithAnErrorOutsideTheKpisStillFailsEvenWhenAKpiIsAlsoWrong()
     {

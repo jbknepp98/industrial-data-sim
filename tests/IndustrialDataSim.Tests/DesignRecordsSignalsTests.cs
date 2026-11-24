@@ -223,15 +223,16 @@ public class DesignRecordsSignalsTests(DesignFixtures fixtures)
     {
         var design = DesignFixtures.Load(Steel());
         var snapshot = DesignEngine.Run(design, design.StartUtc.AddDays(10), snapshotAtUtc: design.StartUtc.AddDays(9)).Snapshot!;
-        Assert.Equal(3, snapshot.EngineVersion);
+        Assert.Equal(DesignEngine.EngineVersion, snapshot.EngineVersion);
         var state = JsonNode.Parse(snapshot.State)!.AsObject();
         foreach (string field in new[] { "Timeline", "RuleFired", "Quality", "PendingHolds", "OpenHolds" })
             Assert.True(state.ContainsKey(field), $"The snapshot lacks {field}.");
         var timeline = state["Timeline"]!.AsObject();
         Assert.True(timeline["Tables"]!.AsArray().Count > 10);
-        // Every heat row so far is kept (rules may update or look up any row), with at most the retained window of versions.
+        // Every heat key so far is kept (an insert must still find a duplicate key); values only for the window's rows.
         var heats = timeline["Tables"]!.AsArray().First(t => t!["Table"]!.GetValue<string>() == "heats")!;
-        Assert.True(heats["Rows"]!.AsArray().Count > 200);
+        Assert.True(heats["Keys"]!.AsArray().Count > 200);
+        Assert.True(heats["Rows"]!.AsArray().Count < heats["Keys"]!.AsArray().Count);
         Assert.True(state["RuleFired"]!["heat_tapped"]!.GetValue<long>() > 200);
         Assert.Contains(state["Events"]!.AsArray(), e => e!["Event"]!["Kind"]!.GetValue<string>() == "StoryEvent");
         Assert.Contains(state["Events"]!.AsArray(), e => e!["Event"]!["Kind"]!.GetValue<string>() == "PatternTimer");

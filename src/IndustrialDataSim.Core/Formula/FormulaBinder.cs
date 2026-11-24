@@ -54,6 +54,15 @@ internal sealed partial class FormulaBinder
     /// <summary>Tables the formula reads with <c>lookup()</c> (any row, by key): the engine keeps their rows.</summary>
     public HashSet<string> LookupTables { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The columns the formula reads as <c>row.*</c>. A snapshot keeps only these (and the
+    /// columns other formulas read with lookup() or latest()) of rows it keeps for existence alone.
+    /// </summary>
+    public HashSet<string> RowColumns { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Table columns the formula reads with <c>lookup()</c> or <c>latest()</c>.</summary>
+    public HashSet<FormulaColumnRead> TableColumnReads { get; } = [];
+
     /// <summary>Records a problem and returns a poison node in its place.</summary>
     public FormulaNode Error(string code, int column, string message)
     {
