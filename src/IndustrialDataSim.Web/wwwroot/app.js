@@ -1442,7 +1442,9 @@ function designTimeline(s, o, moments, asOf) {
     const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
     if (midnight < t1 && i % every === 0) ticks.push(`<span style="left:${pos(midnight)}">${new Date(midnight).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}</span>`);
   }
-  const marker = (ms, cls, label) => `<span class="ev ${cls}" tabindex="0" style="left:${pos(ms)}" aria-label="${esc(label)}"></span><span class="tip" style="left:${pos(ms)}">${esc(label)}</span>`;
+  // Tips near either end open inwards, so a long story label never widens the page.
+  const side = ms => { const p = (ms - t0) / (t1 - t0); return p > 0.7 ? ' r' : p < 0.3 ? ' l' : ''; };
+  const marker = (ms, cls, label) => `<span class="ev ${cls}" tabindex="0" style="left:${pos(ms)}" aria-label="${esc(label)}"></span><span class="tip${side(ms)}" style="left:${pos(ms)}">${esc(label)}</span>`;
   const areaOf = new Map(s.areas.flatMap(a => a.assets.map(x => [x.id, a.id])));
   const nameOf = new Map(s.areas.flatMap(a => a.assets.map(x => [x.id, x.name])));
   const storyMarker = m => marker(Date.parse(m.when), Date.parse(m.when) > asOf ? 'story ahead' : 'story', `${m.storyTitle} · ${words(m.kind)} · ${m.targetName} · ${fmtTime(m.when)}`);

@@ -584,6 +584,7 @@ label.pick:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 .sum-tl-row .ev.down { background: var(--down); }
 .sum-tl-row .ev.planned { background: var(--change); width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; }
 .sum-tl-row .ev.story { background: var(--maint); width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; z-index: 1; }
+.sum-tl-row .tip.r { transform: translateX(-100%); } .sum-tl-row .tip.l { transform: none; }
 .sum-tl-row .ev.story.ahead { background: var(--bg); box-shadow: inset 0 0 0 2px var(--maint), 0 0 0 2px var(--bg); }
 .sum-tl-row .tip { position: absolute; bottom: 135%; transform: translateX(-50%); white-space: nowrap; font-size: 12px; background: var(--ink); color: var(--bg); padding: 5px 9px; border-radius: 6px; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 3; }
 .sum-tl-row .ev:hover + .tip, .sum-tl-row .ev:focus + .tip { opacity: 1; }
