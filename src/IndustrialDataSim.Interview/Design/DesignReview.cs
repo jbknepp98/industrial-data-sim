@@ -18,10 +18,22 @@ public sealed record DesignFinding(string Severity, string Section, string? Path
     public const string Blocking = "blocking", Minor = "minor";
     public bool IsBlocking => Severity == Blocking;
 
-    public JsonObject ToJson() => new()
+    /// <summary>
+    /// The stage that must change to fix it, when known: set by the engine's checks, or the
+    /// reviewer's <c>owner_stage</c> (a stage id; anything else is dropped when parsed).
+    /// <see cref="DesignFindingRouter"/> decides the final route.
+    /// </summary>
+    public string? OwnerStage { get; init; }
+
+    public JsonObject ToJson()
     {
-        ["severity"] = Severity, ["section"] = Section, ["path"] = Path, ["problem"] = Problem, ["fix"] = Fix, ["source"] = Source
-    };
+        var json = new JsonObject
+        {
+            ["severity"] = Severity, ["section"] = Section, ["path"] = Path, ["problem"] = Problem, ["fix"] = Fix, ["source"] = Source
+        };
+        if (OwnerStage is not null) json["ownerStage"] = OwnerStage;
+        return json;
+    }
 }
 
 /// <summary>One review round as the pipeline stores and reports it.</summary>
@@ -68,6 +80,28 @@ public static class DesignReview
         foreach (var tag in preview.OutOfRange.Take(MaxEngineFindings))
         {
             int index = design.Signals.ToList().FindIndex(s => s.Tag == tag.Tag);
+            var symptoms = design.Failures.Select((failure, f) => (failure, f))
+                .SelectMany(x => x.failure.Symptoms.Select((symptom, s) => (x.failure, x.f, symptom, s)))
+                .Where(x => x.symptom.Signal == tag.Tag).ToList();
+            bool offsetByStory = design.Stories.Any(st => st.Events.Any(ev => ev.Target == tag.Tag && ev.Kind is StoryEventKind.Shift or StoryEventKind.HiddenCause or StoryEventKind.RedHerring));
+            if (OnlyPastPhysicalLimit(tag) && (symptoms.Count > 0 || offsetByStory))
+            {
+                // Hardening pass 2: the live data hall spent both revision rounds on tags such as a
+                // valve position at -8 %. The formula gives 0 while the asset is down and a failure
+                // symptom (or story offset), which acts after the formula, subtracts from it. Published
+                // values are clamped to the range, so the Historian shows 0: what the instrument reads.
+                // That is not a modelling error the model can fix in the tag's formula, so it is minor.
+                findings.Add(new(DesignFinding.Minor, "signals", index >= 0 ? $"$.signals[{index}]" : null,
+                    $"Tag {tag.Tag} went past its physical limit before publishing (raw minimum {N(tag.RawMinimum)}, maximum {N(tag.RawMaximum)} {tag.Unit}, range [{N(tag.RangeMinimum)}, {N(tag.RangeMaximum)}]) only through " +
+                    $"{(symptoms.Count > 0 ? "failure symptom(s) " + string.Join(", ", symptoms.Select(x => x.failure.Id)) : "")}{(symptoms.Count > 0 && offsetByStory ? " and " : "")}{(offsetByStory ? "story offsets" : "")}, which act after the formula; published values are clamped at the limit, which is what the instrument reads.",
+                    "Nothing is required. To keep the raw value inside, make the symptom's change smaller or zero while the asset is not running.", "engine"));
+                continue;
+            }
+            // A symptom on the tag adds its change after the formula: the assets stage owns it.
+            foreach (var (failure, f, symptom, s) in symptoms)
+                findings.Add(new(DesignFinding.Blocking, "failures", $"$.failures[{f}].symptoms[{s}]",
+                    $"Failure {failure.Id}'s symptom adds {symptom.Change.Text} to {tag.Tag} as its warning rises; the tag left its range [{N(tag.RangeMinimum)}, {N(tag.RangeMaximum)}] (raw minimum {N(tag.RawMinimum)}, maximum {N(tag.RawMaximum)}).",
+                    "Make the change small enough that the tag's running, idle and down values plus the change stay inside the range.", "engine") { OwnerStage = DesignStages.Assets.Id });
             findings.Add(new(DesignFinding.Blocking, "signals", index >= 0 ? $"$.signals[{index}]" : null,
                 $"Tag {tag.Tag} left its range [{N(tag.RangeMinimum)}, {N(tag.RangeMaximum)}] in {tag.OutOfRange} of {tag.Checked} checked samples (raw minimum {N(tag.RawMinimum)}, maximum {N(tag.RawMaximum)} {tag.Unit}).",
                 "Make the range the instrument's span so every normal, idle, failure and story value fits, or correct the formula (put noise inside the running branch).", "engine"));
@@ -100,6 +134,7 @@ public static class DesignReview
                 "Make the area run near its planned rate: leave the buffer out of raw-material flows (an unlimited source), give each asset transitions that start its operation again when input is there, and balance the rates between stages.", "engine"));
         }
         findings.AddRange(DuplicateRuleFindings(design, preview));
+        findings.AddRange(DesignSanity.Findings(design, preview));
         foreach (var issue in preview.Issues.GroupBy(i => (i.Code, i.Path)).Select(g => g.First()).Take(MaxEngineFindings))
         {
             var owner = DesignStages.OwnerOfPath(issue.Path, int.MaxValue);
@@ -108,6 +143,22 @@ public static class DesignReview
                 "Fix the formula or rule at this path so the engine reports no issue.", "engine"));
         }
         return findings;
+    }
+
+    /// <summary>
+    /// True when a tag left its range only past a physical limit (below 0 on a range that
+    /// starts at 0, except temperatures; past 100 on a % range that ends at 100), by at
+    /// most <see cref="DesignRangeRepair.MaxExcursionShare"/> of the span, and stayed inside
+    /// on the other side. A larger excursion is still a modelling error.
+    /// </summary>
+    internal static bool OnlyPastPhysicalLimit(DesignPreviewTag tag)
+    {
+        if (tag.RawMinimum is not { } low || tag.RawMaximum is not { } high) return false;
+        double span = tag.RangeMaximum - tag.RangeMinimum, limit = DesignRangeRepair.MaxExcursionShare * span;
+        bool belowZero = low < tag.RangeMinimum && tag.RangeMinimum == 0 && !DesignRangeRepair.CanBeNegative(tag.Unit) && tag.RangeMinimum - low <= limit;
+        bool overHundred = high > tag.RangeMaximum && tag.RangeMaximum == 100 && DesignRangeRepair.IsPercent(tag.Unit) && high - tag.RangeMaximum <= limit;
+        bool lowOk = low >= tag.RangeMinimum || belowZero, highOk = high <= tag.RangeMaximum || overHundred;
+        return (belowZero || overHundred) && lowOk && highOk;
     }
 
     /// <summary>
@@ -178,7 +229,7 @@ public static class DesignReview
     {
         var text = new StringBuilder();
         text.AppendLine(briefText.Trim()).AppendLine();
-        if (round > 1) text.AppendLine("This is the second review, after the stages that owned the first review's blocking findings were revised.").AppendLine();
+        if (round > 1) text.AppendLine($"This is review {round}, after the stages that owned the previous review's blocking findings were revised.").AppendLine();
         text.AppendLine("# The design (plant-design JSON)").AppendLine();
         text.AppendLine(Compact(designJson)).AppendLine();
         if (fixes is { Count: > 0 })
@@ -187,6 +238,8 @@ public static class DesignReview
             text.AppendLine("Tags that left their declared range by a small margin were repaired in code: the range widened to the observed values (a range is the instrument's span), or the formula clamped at a physical limit (0, or 100 for %). The design and preview above already include them; judge whether each still reads as a real instrument.");
             text.AppendLine(new JsonArray(fixes.Select(f => (JsonNode)f.ToJson()).ToArray()).ToJsonString()).AppendLine();
         }
+        text.AppendLine("# Core tables (always present, written by the engine; their physical names carry the plant's prefix)").AppendLine();
+        text.AppendLine(string.Join(", ", DesignCoreTables.All.Select(t => t.Name)) + ". A story or rule that names one of these is not naming a missing table.").AppendLine();
         text.AppendLine("# Preview of a run from the start of the history to 24 hours after now").AppendLine();
         text.AppendLine(preview.Summary()).AppendLine();
         text.AppendLine("# Problems the engine found in the preview (always blocking)").AppendLine();
@@ -209,7 +262,10 @@ public static class DesignReview
             Text(f["severity"]) == DesignFinding.Blocking ? DesignFinding.Blocking : DesignFinding.Minor,
             Text(f["section"]) is { Length: > 0 } section ? section : "design",
             Text(f["path"]) is { Length: > 0 } path ? path : null,
-            Text(f["problem"]), Text(f["fix"]), "review")).Where(f => f.Problem.Length > 0).ToList();
+            Text(f["problem"]), Text(f["fix"]), "review")
+        {
+            OwnerStage = DesignStages.Find(Text(f["owner_stage"]).Trim().ToLowerInvariant())?.Id
+        }).Where(f => f.Problem.Length > 0).ToList();
         return (verdict, Text(input["summary"]), findings);
     }
 

@@ -344,7 +344,15 @@ public sealed record DesignStoryEvent(string Id, TimeSpan At, StoryEventKind Kin
 public sealed record DesignStory(string Id, string Title, string Pitch, string AudienceLink, IReadOnlyList<DesignStoryEvent> Events);
 
 /// <summary>A key number shown in the browser and the demo guide.</summary>
-public sealed record DesignKpi(string Id, string Name, string Unit, FormulaText Formula);
+public sealed record DesignKpi(string Id, string Name, string Unit, FormulaText Formula)
+{
+    /// <summary>
+    /// Optional plausible band <c>expect: [low, high]</c> in the KPI's unit. The engine never
+    /// uses it; the AI design pipeline's sanity check reports a preview value outside it
+    /// (a PUE of 5, an IT load far below the stated capacity) before the realism review.
+    /// </summary>
+    public (double Low, double High)? Expect { get; init; }
+}
 
 /// <summary>
 /// Units every design may use without declaring them: the atoms of the formula

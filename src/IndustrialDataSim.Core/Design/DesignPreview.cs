@@ -42,6 +42,10 @@ public sealed record DesignPreviewDuplicate(string Kind, string Table, IReadOnly
 /// <summary>An area's share of time running and its downtime over the run.</summary>
 public sealed record DesignPreviewArea(string Area, string Name, int Assets, double UtilizationPercent, double UnplannedDowntimeHours, double PlannedDowntimeHours, int Failures);
 
+/// <summary>An asset's share of the run in each state category that matters for sanity checks.</summary>
+/// <param name="RunningPercent">Share of the run in a <c>running</c> state, 0-100.</param>
+public sealed record DesignPreviewAsset(string Asset, string Area, double RunningPercent);
+
 /// <summary>A buffer's lowest and highest level over the run.</summary>
 public sealed record DesignPreviewBuffer(string Buffer, string Unit, double Capacity, double Minimum, DateTimeOffset MinimumUtc, double Maximum, DateTimeOffset MaximumUtc);
 
@@ -63,6 +67,9 @@ public sealed record DesignPreviewReport(
 {
     /// <summary>Rows that one event wrote twice (a duplicated rule, or two rules on one key); a design error.</summary>
     public IReadOnlyList<DesignPreviewDuplicate> Duplicates { get; init; } = [];
+
+    /// <summary>Each asset's share of the run spent running (not in <see cref="Summary"/>; the areas summarise it there).</summary>
+    public IReadOnlyList<DesignPreviewAsset> Assets { get; init; } = [];
 
     /// <summary>Tags whose checked values left their range.</summary>
     public IReadOnlyList<DesignPreviewTag> OutOfRange => Tags.Where(t => t.OutOfRange > 0).ToList();
@@ -117,7 +124,7 @@ public static class DesignPreview
         var issues = run.Issues.Concat(signals.Issues).ToList();
         return new DesignPreviewReport(design.Simulation, design.Site.Name, design.Site.Industry, run.StartUtc, run.EndUtc,
             tables, tags, BuildAreas(run), BuildBuffers(run), BuildKpis(run), run.StoryMoments, issues)
-        { Duplicates = BuildDuplicates(run) };
+        { Duplicates = BuildDuplicates(run), Assets = BuildAssets(run) };
     }
 
     /// <summary>
@@ -239,6 +246,14 @@ public static class DesignPreview
                 Math.Round(rows.Where(r => r.Category == "planned").Sum(r => r.Minutes) / 60, 1),
                 run.Failures.Count(f => members.Contains(f.Asset)));
         }).ToList();
+    }
+
+    private static List<DesignPreviewAsset> BuildAssets(DesignRun run)
+    {
+        double hours = Math.Max(1e-9, (run.EndUtc - run.StartUtc).TotalHours);
+        var running = run.Segments.Where(s => s.Category == StateCategory.Running)
+            .GroupBy(s => s.Asset, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Sum(s => (s.End - s.Start).TotalHours), StringComparer.Ordinal);
+        return run.Design.Assets.Select(a => new DesignPreviewAsset(a.Id, a.Area, Math.Round(100 * running.GetValueOrDefault(a.Id) / hours, 1))).ToList();
     }
 
     private static List<DesignPreviewBuffer> BuildBuffers(DesignRun run) =>

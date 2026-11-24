@@ -356,11 +356,27 @@ internal sealed partial class DesignParser
     {
         var kpis = read.List(root, "kpis", "$", 0, 20, (item, path) =>
         {
-            read.Check(item, path, "id", "name", "unit", "formula");
-            return new DesignKpi(read.Id(item, "id", path) ?? "", read.Text(item, "name", path) ?? "", read.Text(item, "unit", path) ?? "", read.Formula(item, "formula", path));
+            read.Check(item, path, "id", "name", "unit", "formula", "expect");
+            return new DesignKpi(read.Id(item, "id", path) ?? "", read.Text(item, "name", path) ?? "", read.Text(item, "unit", path) ?? "", read.Formula(item, "formula", path))
+            {
+                Expect = KpiExpect(item, path)
+            };
         }, optional: true);
         read.Unique(kpis.Select(k => k.Id), "$.kpis", "KPI id");
         return kpis;
+    }
+
+    /// <summary>The optional <c>expect: [low, high]</c> band of a KPI: two finite numbers, low below high.</summary>
+    private (double Low, double High)? KpiExpect(JsonElement item, string path)
+    {
+        if (!item.TryGetProperty("expect", out var expect)) return null;
+        if (expect.ValueKind == JsonValueKind.Array && expect.GetArrayLength() == 2 &&
+            expect[0].ValueKind == JsonValueKind.Number && expect[1].ValueKind == JsonValueKind.Number &&
+            expect[0].TryGetDouble(out double low) && expect[1].TryGetDouble(out double high) &&
+            double.IsFinite(low) && double.IsFinite(high) && low < high)
+            return (low, high);
+        read.Add("design.kpi.invalid_expect", path + ".expect", "Supply expect as [low, high] in the KPI's unit, two finite numbers with low below high, for example [1.2, 1.6] for a PUE; or leave it out.");
+        return null;
     }
 
     [GeneratedRegex("^[a-z][a-z0-9_]{1,39}$", RegexOptions.CultureInvariant)] private static partial Regex SnakeName();

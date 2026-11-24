@@ -83,8 +83,15 @@ public sealed record DesignPipelineOptions
     public int MaxRepairs { get; init; } = 2;
     /// <summary>Hours after now the preview for the review covers.</summary>
     public int PreviewHours { get; init; } = 24;
-    /// <summary>Whether a blocking review may send the design back to its stages (once).</summary>
-    public bool AllowRevision { get; init; } = true;
+    /// <summary>
+    /// How many times blocking review findings may send the design back to the stages that
+    /// own them (each followed by another review). 2 since hardening pass 2: a revision costs
+    /// the revised stages plus one review (roughly 0.05-0.15 M input-equivalent at cache
+    /// prices against about 0.36 M for the whole first design), and the first live revision
+    /// showed one round is often spent on routing or a single stubborn finding. 0 turns
+    /// revision off.
+    /// </summary>
+    public int MaxRevisions { get; init; } = 2;
     /// <summary>Largest stage output accepted, in bytes (the store keeps up to 2 MB per stage).</summary>
     public int MaxStageOutputBytes { get; init; } = 1_500_000;
 }
@@ -98,8 +105,10 @@ public sealed record DesignPipelineOptions
 /// <see cref="DesignPipelineOptions.MaxRepairs"/>). A stage sees the brief and the
 /// earlier stages' accepted output, never the raw history of their calls. Then the
 /// complete design is previewed and reviewed for realism (<see cref="DesignReview"/>);
-/// blocking findings send it back, once, to the stages that own them (later stages are
-/// re-checked and repaired only if the change broke them), and a second review follows.
+/// blocking findings send it back to the stages that can fix them
+/// (<see cref="DesignFindingRouter"/>; later stages are re-checked and repaired only if the
+/// change broke them), and another review follows, at most
+/// <see cref="DesignPipelineOptions.MaxRevisions"/> times.
 /// Its findings are shown whatever the verdict.
 ///
 /// Every call is stored in <see cref="IDesignStore"/> as it happens (stage, attempt,
@@ -163,36 +172,37 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
             string designJson = Assemble(run.Accepted, brief.Simulation).ToJsonString(Indented);
             store.Finish(designId, DesignStatus.Reviewing, designJson);
 
-            var review = await Review(run, designJson, 1);
-            reviews.Add(review.Result);
-            preview = review.Preview;
-            designJson = review.DesignJson; // with any range fixes
-            var blocking = review.Result.Findings.Where(f => f.IsBlocking).ToList();
-            if (blocking.Count > 0 && options.AllowRevision)
+            var reviewed = await Review(run, designJson, 1);
+            reviews.Add(reviewed.Result);
+            preview = reviewed.Preview;
+            designJson = reviewed.DesignJson; // with any range fixes
+            for (int revision = 1; revision <= options.MaxRevisions; revision++)
             {
-                // Send the blocking findings, once, to the stages that own them; later stages are
-                // kept and only repaired if the revision broke them. A revision that fails keeps
-                // the reviewed design (it was valid) and says so.
-                var byStage = FindingsByStage(blocking, TableRuleCount(run.Accepted));
+                var blocking = reviewed.Result.Findings.Where(f => f.IsBlocking).ToList();
+                if (blocking.Count == 0) break;
+                // Send the blocking findings to the stages that can fix them (DesignFindingRouter);
+                // later stages are kept and only repaired if the revision broke them. A revision
+                // that fails keeps the design as last reviewed (it was valid) and says so.
+                var byStage = DesignFindingRouter.ByStage(blocking, reviewed.Design, TableRuleCount(run.Accepted));
                 int first = DesignStages.All.ToList().FindIndex(s => byStage.ContainsKey(s.Id));
                 var before = run.Accepted.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
                 try
                 {
-                    var previous = run.Accepted.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
                     foreach (var stage in DesignStages.All.Skip(first)) run.Accepted.Remove(stage.Id);
-                    await RunStages(run, first, previous, byStage);
+                    await RunStages(run, first, before, byStage);
                     designJson = Assemble(run.Accepted, brief.Simulation).ToJsonString(Indented);
-                    var second = await Review(run, designJson, 2);
-                    reviews.Add(second.Result);
-                    preview = second.Preview;
-                    designJson = second.DesignJson;
+                    reviewed = await Review(run, designJson, revision + 1);
+                    reviews.Add(reviewed.Result);
+                    preview = reviewed.Preview;
+                    designJson = reviewed.DesignJson;
                 }
                 catch (StageFailure failure)
                 {
                     run.Accepted.Clear();
                     foreach (var (key, value) in before) run.Accepted[key] = value;
                     designJson = Assemble(run.Accepted, brief.Simulation).ToJsonString(Indented);
-                    notes = Shorten($"The revision after the first review stopped at the {DesignStages.Find(failure.Stage)?.Title ?? failure.Stage} stage ({failure.Message}); this is the design as first reviewed. {notes}");
+                    notes = Shorten($"The revision after review {revision} stopped at the {DesignStages.Find(failure.Stage)?.Title ?? failure.Stage} stage ({failure.Message}); this is the design as reviewed in round {revision}. {notes}");
+                    break;
                 }
             }
             store.Finish(designId, DesignStatus.Ready, designJson, notes.Length == 0 ? null : notes);
@@ -549,20 +559,6 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
         return (carried, revise);
     }
 
-    /// <summary>Blocking findings grouped by the stage that owns their section (or path). Unknown sections go to the outline.</summary>
-    private static Dictionary<string, List<DesignFinding>> FindingsByStage(IEnumerable<DesignFinding> findings, int tableRuleCount)
-    {
-        var result = new Dictionary<string, List<DesignFinding>>(StringComparer.Ordinal);
-        foreach (var finding in findings)
-        {
-            var owner = (finding.Path is { } path ? DesignStages.OwnerOfPath(path, tableRuleCount) : null)
-                ?? DesignStages.OwnerOf(finding.Section.Trim().ToLowerInvariant()) ?? DesignStages.Outline;
-            if (!result.TryGetValue(owner.Id, out var list)) result[owner.Id] = list = [];
-            list.Add(finding);
-        }
-        return result;
-    }
-
     // ---------------- review ----------------
 
     /// <summary>
@@ -571,7 +567,7 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
     /// the round. Returns the design as reviewed: the preview, the engine findings and the
     /// review input all come from that one design.
     /// </summary>
-    private async Task<(DesignReviewResult Result, DesignPreviewReport Preview, string DesignJson)> Review(Run run, string designJson, int round)
+    private async Task<(DesignReviewResult Result, DesignPreviewReport Preview, string DesignJson, PlantDesign Design)> Review(Run run, string designJson, int round)
     {
         run.Emit(new("design.review", run.DesignId, null, 0, "started", round, round == 1 ? "Reviewing the design for realism…" : "Reviewing the revised design…"));
         var anchor = Anchor();
@@ -605,13 +601,14 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
         }
         for (int i = 0; i < answer.Calls; i++) run.Count("review");
         run.Usage = run.Usage.Add(answer.Usage);
-        var findings = engine.Concat(answer.Findings).ToList();
+        // A reviewer finding that calls an existing name missing is checked in code and kept as minor.
+        var findings = engine.Concat(DesignFindingRouter.CheckExistenceClaims(answer.Findings, design)).ToList();
         string verdict = findings.Any(f => f.IsBlocking) ? DesignReviewResult.Revise : DesignReviewResult.Pass;
         var result = new DesignReviewResult(round, verdict, answer.Verdict, answer.Summary, findings, answer.Usage) { Fixes = fixes };
         store.AppendReview(run.DesignId, result.FindingsJson(), verdict, DesignReview.UsageJson(answer.Usage), clock());
         run.Emit(new("design.review", run.DesignId, null, 0, verdict, round,
             verdict == DesignReviewResult.Pass ? "The review passed the design." : $"The review found {findings.Count(f => f.IsBlocking)} blocking problem(s)."));
-        return (result, preview, designJson);
+        return (result, preview, designJson, design);
     }
 
     /// <summary>The engine run the review reads: from the plant start to <see cref="DesignPipelineOptions.PreviewHours"/> after now.</summary>

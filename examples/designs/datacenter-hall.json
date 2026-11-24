@@ -3303,13 +3303,15 @@
       "id": "pue_24h",
       "name": "PUE (24 h average)",
       "unit": "ratio",
-      "formula": "mean('Hall3.Site.PUE', 24h)"
+      "formula": "mean('Hall3.Site.PUE', 24h)",
+      "expect": [1.2, 1.8]
     },
     {
       "id": "it_load_24h",
       "name": "IT load (24 h average)",
       "unit": "kW",
-      "formula": "mean('Hall3.IT.LoadKW', 24h)"
+      "formula": "mean('Hall3.IT.LoadKW', 24h)",
+      "expect": [600, 1650]
     },
     {
       "id": "incidents_30d",

@@ -692,7 +692,9 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
             var design = DesignFixtures.Load(json);
             var preview = DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor));
             Assert.Empty(preview.Duplicates);
-            Assert.Empty(DesignReview.EngineFindings(design, preview));
+            var findings = DesignReview.EngineFindings(design, preview);
+            foreach (var finding in findings) output.WriteLine($"{name}: {finding.Path} {finding.Problem}");
+            Assert.Empty(findings);
             Assert.Empty(DesignRangeRepair.Plan(design, preview, json["signals"]!.AsArray()));
         }
     }
@@ -796,7 +798,7 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
         foreach (var review in outcome.Reviews)
         {
             output.WriteLine($"Review {review.Round}: {review.Verdict} (reviewer {review.ReviewerVerdict}) {review.Summary}");
-            foreach (var f in review.Findings) output.WriteLine($"  [{f.Severity}/{f.Source}] {f.Section} {f.Path}: {f.Problem} -> {f.Fix}");
+            foreach (var f in review.Findings) output.WriteLine($"  [{f.Severity}/{f.Source}{(f.OwnerStage is null ? "" : " -> " + f.OwnerStage)}] {f.Section} {f.Path}: {f.Problem} -> {f.Fix}");
         }
         if (Environment.GetEnvironmentVariable("FLOWSIM_DESIGN_DUMP") is { Length: > 0 } dump && outcome.DesignJson is not null)
         {
@@ -805,6 +807,245 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
             if (outcome.Preview is not null) File.WriteAllText(Path.Combine(dump, simulation + ".preview.txt"), outcome.Preview.Summary());
         }
         return outcome;
+    }
+
+    // ---------------- hardening pass 2: routing, sanity checks, two revisions ----------------
+
+    private static JsonObject Finding(string severity, string section, string path, string problem, string fix, string? owner = null)
+    {
+        var finding = new JsonObject { ["severity"] = severity, ["section"] = section, ["path"] = path, ["problem"] = problem, ["fix"] = fix };
+        if (owner is not null) finding["owner_stage"] = owner;
+        return finding;
+    }
+
+    [Fact]
+    public async Task AFindingThatNeedsAMissingTableGoesToTheTablesStageAndTheStoriesStageFollows()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, n, _) => tool == DesignPrompts.ReviewToolName && n == 1
+                ? Review("revise", Finding("blocking", "stories", "$.stories[0].events[0]",
+                    "The bearing story should show the ladle history, but ladle_tracking does not exist.",
+                    "Add a `ladle_tracking` table with one row per ladle cycle and write it on the story's events."))
+                : null
+        };
+        var store = new InMemoryDesignStore();
+        var outcome = await Pipeline(model, store).RunAsync(SteelRequest());
+
+        Assert.Equal(DesignStatus.Ready, outcome.Status);
+        Assert.Equal(2, outcome.Reviews.Count);
+        Assert.Equal(1, outcome.CallsByStage["assets"]);
+        Assert.Equal(2, outcome.CallsByStage["tables"]);   // the owner: it defines tables
+        Assert.Equal(1, outcome.CallsByStage["signals"]);  // re-checked and kept
+        Assert.Equal(2, outcome.CallsByStage["stories"]);  // the follow-up: it uses the new table
+        var tables = model.Requests.Where(r => r.ToolChoice!.ToolName == "submit_tables").Last();
+        Assert.Contains("ladle_tracking", FirstText(tables));
+        var stories = model.Requests.Where(r => r.ToolChoice!.ToolName == "submit_stories").Last();
+        Assert.Contains("stage was revised first for this finding", FirstText(stories));
+    }
+
+    [Fact]
+    public async Task TheReviewersOwnerStageRoutesAFindingToAnEarlierStage()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, n, _) => tool == DesignPrompts.ReviewToolName && n == 1
+                ? Review("revise", Finding("blocking", "signals", "$.signals[1]", "Melt-shop power is far too low for a 150 t furnace.",
+                    "Make the furnace a 120 MVA unit and scale its power.", owner: "assets"))
+                : null
+        };
+        var outcome = await Pipeline(model, new InMemoryDesignStore()).RunAsync(SteelRequest());
+
+        Assert.Equal(2, outcome.CallsByStage["assets"]);
+        Assert.Equal(1, outcome.CallsByStage["tables"]);
+        Assert.Equal(2, outcome.CallsByStage["signals"]);
+        Assert.Equal(1, outcome.CallsByStage["stories"]);
+        Assert.Equal("assets", outcome.Reviews[0].Findings.Single().OwnerStage);
+        Assert.Contains("\"ownerStage\":\"assets\"", outcome.Reviews[0].FindingsJson());
+    }
+
+    [Fact]
+    public void RoutingNamesTheStageThatDefinesAMissingNameAndIgnoresAnUnknownOwnerStage()
+    {
+        var design = DesignFixtures.Load(DesignFixtures.Json("steel-melt-cast-roll"));
+        var known = DesignFindingRouter.KnownNames(design);
+        DesignFinding F(string path, string problem, string fix, string? owner = null) =>
+            new(DesignFinding.Blocking, "signals", path, problem, fix, "review") { OwnerStage = owner };
+
+        Assert.Equal("signals", DesignFindingRouter.Route(F("$.kpis[0]", "The yield KPI reads Melt.EAF1.PowerMW only.", "Read it from slabs instead."), known, 7).Owner.Id);
+        Assert.Equal("signals", DesignFindingRouter.Route(F("$.stories[0]", "The story needs Melt.EAF1.ShellTempC.", "Add the tag Melt.EAF1.ShellTempC."), known, 7).Owner.Id);
+        Assert.Equal("assets", DesignFindingRouter.Route(F("$.signals[1]", "A second furnace is missing.", "Add an asset `EAF2` and its tags."), known, 7).Owner.Id);
+        Assert.Equal("signals", DesignFindingRouter.Route(F("$.signals[1]", "Too flat.", "Add noise.", owner: null), known, 7).Owner.Id);
+        // Known names (core table, prefixed domain table, a column) are never "missing".
+        Assert.Empty(DesignFindingRouter.UnknownNames("The work_orders rows and steelworks_heats.tap_temp_c look fine; see `heats`.", known));
+
+        var parsed = DesignReview.Parse(new JsonObject
+        {
+            ["verdict"] = "revise", ["summary"] = "x",
+            ["findings"] = new JsonArray(Finding("blocking", "signals", "$.signals[1]", "Too flat.", "Add noise.", owner: "everything"))
+        })!.Value;
+        Assert.Null(parsed.Findings[0].OwnerStage);
+    }
+
+    [Fact]
+    public async Task AReviewerClaimThatAnExistingTableIsMissingIsCheckedAndKeptAsMinor()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, n, _) => tool == DesignPrompts.ReviewToolName
+                ? Review("revise", Finding("blocking", "stories", "$.stories[0].events[0]",
+                    "The story's reveals text points at a `work_orders` domain table that doesn't exist.", "Add the table or change the text."))
+                : null
+        };
+        var outcome = await Pipeline(model, new InMemoryDesignStore()).RunAsync(SteelRequest());
+
+        Assert.Single(outcome.Reviews);
+        Assert.Equal(DesignReviewResult.Pass, outcome.Reviews[0].Verdict);
+        Assert.Equal(DesignReviewResult.Revise, outcome.Reviews[0].ReviewerVerdict);
+        var finding = outcome.Reviews[0].Findings.Single();
+        Assert.Equal(DesignFinding.Minor, finding.Severity);
+        Assert.StartsWith("[Checked by the service: work_orders exists", finding.Problem);
+        Assert.Equal(1, outcome.CallsByStage["stories"]);
+    }
+
+    [Fact]
+    public async Task UpToTwoRevisionRoundsFollowABlockingReview()
+    {
+        Message Flat() => Review("revise", Finding("blocking", "signals", "$.signals[3]", "The tap temperature is too flat for an EAF.", "Add noise."));
+        var twice = new StageModel { Override = (tool, n, _) => tool == DesignPrompts.ReviewToolName && n <= 2 ? Flat() : null };
+        var outcome = await Pipeline(twice, new InMemoryDesignStore()).RunAsync(SteelRequest());
+        Assert.Equal(["revise", "revise", "pass"], outcome.Reviews.Select(r => r.Verdict));
+        Assert.Equal(3, outcome.CallsByStage["signals"]);
+
+        var always = new StageModel { Override = (tool, _, _) => tool == DesignPrompts.ReviewToolName ? Flat() : null };
+        var store = new InMemoryDesignStore();
+        var stubborn = await Pipeline(always, store).RunAsync(SteelRequest());
+        Assert.Equal(DesignStatus.Ready, stubborn.Status); // the findings are shown, the design is kept
+        Assert.Equal(3, stubborn.Reviews.Count);
+        Assert.Equal(3, stubborn.CallsByStage["review"]);
+        Assert.Equal(3, store.Get(stubborn.DesignId)!.Reviews.Count);
+
+        var once = new StageModel { Override = (tool, _, _) => tool == DesignPrompts.ReviewToolName ? Flat() : null };
+        var single = await new DesignPipeline(once, new InMemoryDesignStore(), () => Now, new DesignPipelineOptions { MaxRevisions = 1 }).RunAsync(SteelRequest());
+        Assert.Equal(2, single.Reviews.Count);
+    }
+
+    private static (PlantDesign Design, DesignPreviewReport Preview) Hall(Action<JsonObject> change)
+    {
+        var json = DesignFixtures.Json("datacenter-hall");
+        change(json);
+        var design = DesignFixtures.Load(json);
+        return (design, DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor)));
+    }
+
+    private static JsonObject Kpi(JsonObject hall, string id) => hall["kpis"]!.AsArray().OfType<JsonObject>().Single(k => k["id"]!.GetValue<string>() == id);
+
+    [Fact]
+    public void AKpiOutsideItsDeclaredOrBuiltInBandIsABlockingFindingForTheSignalsStage()
+    {
+        var (design, preview) = Hall(hall =>
+        {
+            Kpi(hall, "it_load_24h")["expect"] = new JsonArray(4000, 6600); // a 6 MW hall whose IT load sums too few PDUs
+            Kpi(hall, "pue_24h").Remove("expect");
+            Kpi(hall, "pue_24h")["formula"] = "mean('Hall3.Site.PUE', 24h) * 4";
+        });
+        var findings = DesignSanity.KpiFindings(design, preview);
+        Assert.Equal(2, findings.Count);
+        Assert.All(findings, f => { Assert.True(f.IsBlocking); Assert.Equal("signals", f.OwnerStage); Assert.Equal("engine", f.Source); });
+        Assert.Contains(findings, f => f.Path == "$.kpis[0]" && f.Problem.Contains("built-in band for a PUE [1.05, 2.5]"));
+        Assert.Contains(findings, f => f.Path == "$.kpis[1]" && f.Problem.Contains("the band the design declares (expect) [4000, 6600]"));
+
+        Assert.Equal((1.05, 2.5), DesignSanity.BuiltInBand(new DesignKpi("pue", "Site PUE", "ratio", new FormulaText("1", "$.kpis[0].formula"))) is { } p ? (p.Low, p.High) : default);
+        Assert.NotNull(DesignSanity.BuiltInBand(new DesignKpi("caster_oee", "Caster OEE", "%", new FormulaText("1", "$.kpis[0].formula"))));
+        Assert.Null(DesignSanity.BuiltInBand(new DesignKpi("caster_oee", "Caster OEE", "ratio", new FormulaText("1", "$.kpis[0].formula")))); // scale unknown
+        Assert.Null(DesignSanity.BuiltInBand(new DesignKpi("heats", "Heats per day", "heats", new FormulaText("1", "$.kpis[0].formula"))));
+    }
+
+    [Fact]
+    public void AKpiExpectBandMustBeTwoNumbersLowBelowHigh()
+    {
+        var hall = DesignFixtures.Json("datacenter-hall");
+        Kpi(hall, "pue_24h")["expect"] = new JsonArray(1.8, 1.2);
+        var result = DesignLoader.Load(hall.ToJsonString(), DesignFixtures.Anchor);
+        var error = Assert.Single(result.Errors);
+        Assert.Equal("design.kpi.invalid_expect", error.Code);
+        Assert.Equal("$.kpis[0].expect", error.Path);
+        Assert.Contains("[low, high]", error.Message);
+        Assert.Equal((1.2, 1.8), DesignFixtures.Load(DesignFixtures.Json("datacenter-hall")).Kpis[0].Expect);
+    }
+
+    [Fact]
+    public void ATagAboveOrFarBelowItsAssetsNameplateIsAFinding()
+    {
+        JsonObject Ups(JsonObject hall) => hall["assets"]!.AsArray().OfType<JsonObject>().Single(a => a["id"]!.GetValue<string>() == "UPSA");
+        var (small, smallPreview) = Hall(hall => Ups(hall)["attributes"]!["ratedKW"] = 300);
+        var high = Assert.Single(DesignSanity.NameplateFindings(small, smallPreview));
+        Assert.Contains("Hall3.UPSA.OutputKW peaks at", high.Problem);
+        Assert.Contains("ratedKW = 300", high.Problem);
+        Assert.Equal("signals", high.OwnerStage);
+
+        var (large, largePreview) = Hall(hall => Ups(hall)["attributes"]!["ratedKW"] = 20000);
+        Assert.Contains("never goes above", Assert.Single(DesignSanity.NameplateFindings(large, largePreview)).Problem);
+
+        // A capacity in a power unit is a thermal duty (the fixture's chillers): never matched.
+        var chiller = small.Assets.Single(a => a.Id == "CH1");
+        Assert.Null(DesignSanity.Nameplate(chiller));
+    }
+
+    [Fact]
+    public void SupplyAndReturnWithNoDifferenceAreAFindingOnlyOnARunningAsset()
+    {
+        JsonObject Pair(string asset, string name) => new()
+        {
+            ["tag"] = $"Hall3.{asset}.{name}", ["asset"] = asset, ["name"] = name, ["unit"] = "degC", ["type"] = "number", ["sample"] = "1m",
+            ["formula"] = "12", ["range"] = new JsonArray(0, 40)
+        };
+        var (design, preview) = Hall(hall =>
+        {
+            foreach (var asset in new[] { "CRAH1", "GEN1" })
+            {
+                hall["signals"]!.AsArray().Add(Pair(asset, "CoilSupplyC"));
+                hall["signals"]!.AsArray().Add(Pair(asset, "CoilReturnC"));
+            }
+        });
+        var finding = Assert.Single(DesignSanity.SupplyReturnFindings(design, preview)); // GEN1 is on standby: not checked
+        Assert.Contains("Hall3.CRAH1.CoilSupplyC and Hall3.CRAH1.CoilReturnC", finding.Problem);
+        Assert.Equal("signals", finding.OwnerStage);
+    }
+
+    private static (PlantDesign Design, DesignPreviewReport Preview) SteelWithArmSymptom(string change)
+    {
+        var steel = DesignFixtures.Json("steel-melt-cast-roll");
+        steel["failures"]![0]!["symptoms"]![0]!["change"] = change; // Melt.EAF1.ArmHydPressureBar: 165 bar, range [0, 250]
+        var design = DesignFixtures.Load(steel);
+        return (design, DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor)));
+    }
+
+    [Fact]
+    public void ASymptomThatCarriesATagJustPastZeroIsMinorAndALargeOneGoesToTheAssetsStage()
+    {
+        var (small, smallPreview) = SteelWithArmSymptom("-180 * failure.warning");   // raw minimum about -15 bar: 6 % of the span
+        Assert.Contains(smallPreview.OutOfRange, t => t.Tag == "Melt.EAF1.ArmHydPressureBar");
+        var minor = DesignReview.EngineFindings(small, smallPreview).Where(f => f.Path == "$.signals[4]").ToList();
+        Assert.Equal(DesignFinding.Minor, Assert.Single(minor).Severity);
+        Assert.Contains("failure symptom(s) eaf_arm_hydraulics", minor[0].Problem);
+        Assert.DoesNotContain(DesignReview.EngineFindings(small, smallPreview), f => f.IsBlocking);
+
+        var (large, largePreview) = SteelWithArmSymptom("-400 * failure.warning");   // far below 0: a modelling error
+        var findings = DesignReview.EngineFindings(large, largePreview);
+        var symptom = Assert.Single(findings, f => f.Path == "$.failures[0].symptoms[0]");
+        Assert.True(symptom.IsBlocking);
+        Assert.Equal("assets", symptom.OwnerStage);
+        Assert.Contains(findings, f => f.Path == "$.signals[4]" && f.IsBlocking);
+        var routed = DesignFindingRouter.ByStage(findings.Where(f => f.IsBlocking), large, large.Rules.Count);
+        Assert.Contains(routed["assets"], f => f.Path == "$.failures[0].symptoms[0]");
+
+        // Past a limit that is not physical (a range starting above 0), or a temperature below 0: never minor.
+        var tag = new DesignPreviewTag("A.B.C", "bar", null, 10, 250, 100, 5, 8, 200, 100, []);
+        Assert.False(DesignReview.OnlyPastPhysicalLimit(tag));
+        Assert.False(DesignReview.OnlyPastPhysicalLimit(tag with { Unit = "degC", RangeMinimum = 0, RawMinimum = -2 }));
+        Assert.True(DesignReview.OnlyPastPhysicalLimit(tag with { RangeMinimum = 0, RawMinimum = -2 }));
+        Assert.True(DesignReview.OnlyPastPhysicalLimit(tag with { Unit = "%", RangeMinimum = 0, RangeMaximum = 100, RawMinimum = 5, RawMaximum = 104 }));
     }
 
     [Fact]

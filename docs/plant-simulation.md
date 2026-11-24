@@ -1253,6 +1253,19 @@ under 15% of the time, or any area fed by a stock buffer with no producer that r
 is a finding for the assets stage (a flow that cannot run); and duplicate rows (see
 [Duplicate rows](#duplicate-rows)).
 
+Failure symptoms (hardening pass 2): a symptom's change is added after the tag's
+formula, like a story offset, so a tag that left its range gets a finding for the
+assets stage at each symptom on it (`$.failures[f].symptoms[s]`), besides the signals
+finding. One exception is **minor**: a tag that went only past a physical limit (below
+0 on a range starting at 0, temperatures excepted; past 100 on a `%` range ending at
+100), by at most 15 % of its span, with a symptom or story offset on it. That is a
+formula resting at 0 while its asset is down plus a negative symptom (the pass 2 live
+data hall: a valve position at -8 %, a fan speed at -3 %, a pump flow at -173 L/min
+with a story offset as well). Published values are clamped to the range, so the
+Historian shows the limit, which is what a real instrument reads; the stage that owns
+the formula cannot fix it, and that design spent both revision rounds trying. The
+review prompt says not to repeat these as blocking.
+
 ### Realism review (`DesignReview`)
 
 The complete design is loaded in full and run by the 3.0 engine from the start of its
@@ -1269,13 +1282,97 @@ tag names a real site would use; stories that fit the audience and its pains and
 discoverable in the data; nothing from other industries. A cut-off or unusable review is
 asked again once.
 
+The review message also lists the core tables (always present, written by the engine),
+and each reviewer finding may name an `owner_stage` (`outline`, `assets`, `tables`,
+`signals`, `stories`): the stage that must change, which is the one that defines what is
+missing or wrong. A value outside that list is dropped.
+
 The stored verdict is `revise` when any finding, the reviewer's or the engine's, is
-blocking. Then, once, the blocking findings go to the stages that own their paths (or
-sections): those stages are re-run with their previous output and the findings; the
-later stages are re-checked against the revised ones and kept without a call when still
-valid (repaired otherwise). A second review follows; its findings are shown whatever its
-verdict. If the revision fails, the design as first reviewed is kept (it was valid) and
-the notes say so.
+blocking. Then the blocking findings go to the stages that can fix them
+([Finding routing](#finding-routing)): those stages are re-run with their previous
+output and the findings; the later stages are re-checked against the revised ones and
+kept without a call when still valid (repaired otherwise). Another review follows. This
+repeats at most `DesignPipelineOptions.MaxRevisions` times (2; 0 turns revision off), so
+a design gets at most three reviews; the last one's findings are shown whatever its
+verdict. If a revision fails, the design as last reviewed is kept (it was valid) and the
+notes say so.
+
+Why two revisions: a revision costs the re-run stages (with their earlier output read
+from the prompt cache) plus one review, roughly 0.05-0.15 M input-equivalent tokens at
+cache prices against about 0.36 M for a whole data hall design, and 3-8 minutes. The
+first live revision (hardening pass 1) was lost to routing; a second round gives a fixed
+route the chance to finish a stubborn finding. A third was not added: two rounds that do
+not converge point at a modelling problem for the user, not at more calls.
+
+### Finding routing
+
+`DesignFindingRouter` decides which stage gets each blocking finding (hardening pass 2;
+the first live revision sent a "missing table" finding, by its path, to the stories
+stage, which cannot add tables, and the revision failed). In order:
+
+1. **A name the design does not define.** Names are taken from the finding's problem
+   and fix: anything in backticks or quotes, and bare words with an underscore or with
+   at least two inner dots (`ladle_tracking`, `it_floor.PDU_A3.TotalKw`). A name is
+   known when it is a core or domain table (with or without the plant's prefix), a
+   column (also `table.column`), an id of any section, a tag (any case), an asset state
+   or attribute, a story event, or a word of the format (`red_herring`, `on_hold`). For
+   each unknown name the defining stage is: a dotted name, signals; otherwise the
+   finding's words (`table`/`column`: tables; `asset`, `equipment`, `operation`,
+   `failure`: assets; `material`, `area`: outline). The earliest such stage wins.
+2. **`OwnerStage`**: set by the engine's checks, or the reviewer's `owner_stage`.
+3. **The path's stage**, then the section's; the outline when neither is known.
+
+When the owner is earlier than the stage of the finding's path or section, that stage
+gets the finding as well, with its fix prefixed "(The … stage was revised first for this
+finding; use what it now defines.)", so a story can write to the table the tables stage
+just added. Other later stages are re-checked and kept when still valid, as before.
+
+**Existence claims are checked.** A reviewer finding whose problem says a name "does not
+exist" (also "not defined", "no such", "not declared") while every name it quotes exists
+is a reviewer mistake: it is kept as **minor**, with "[Checked by the service: … exists
+in the design (…: core table, always present and written by the engine); kept as
+minor.]" in front of the problem. The live data hall's "a `work_orders` domain table that
+doesn't exist" was such a finding: `work_orders` is a core table. Structured references
+(formulas, rules, events, story targets, quality hold tables) are already loader errors
+(`design.formula.unknown_reference`, `design.rule.unknown_table`, ...), so an unknown
+reference only reaches the review as free text.
+
+### Sanity checks
+
+`DesignSanity` adds blocking engine findings from the preview before the review, each
+with `OwnerStage` `signals` (the stage that writes tags and KPIs). They are generic (no
+industry branches) and narrow on purpose, since a false positive sends a good design
+back:
+
+- **KPI band.** A KPI's value at the end of the preview outside its band: the design's
+  `expect: [low, high]` ([format](plant-design-format.md#top-level)), else a built-in
+  band: PUE (id or name, any unit) 1.05-2.5; OEE, yield, availability or utilization
+  0-100 when the unit is `%` (another unit has an unknown scale and is not checked). The
+  signals prompt asks for `expect` on KPIs with a known plausible value, and for a KPI
+  measuring the load against any capacity the brief states, with expect at 40-110 % of
+  it. Run against the pass 1 live data hall (`55eb1688`), this check reports its PUE of
+  5.33.
+- **Nameplate.** An asset attribute `rated<Unit>`, `nameplate<Unit>` or `capacity<Unit>`
+  (optional `_`) with a positive number, in kW, W, MW, kVA, MVA, t/h (`Tph`, `TH`),
+  L/min (`Lpm`), L/s (`Lps`) or m3/h (`M3h`), checked against the asset's own tags in the
+  same dimension (unit factors converted): a peak above **110 %** of the rating, or,
+  when the asset ran at least half the preview, a peak below **40 %** of it. A
+  `capacity` in a power unit is never read (it is usually a thermal duty: the data hall
+  fixture's chiller has `capacityKW: 1580` and draws about 240 kW, which the first
+  version of this check flagged), nor a qualified name (`coolingCapacityKW`,
+  `transformerMVA`). kW tags are not checked against a kVA rating (power factor).
+- **Supply and return.** Two number tags of one asset with the same unit, named
+  `…Supply…` and `…Return…` (the same name otherwise), whose preview means differ by
+  less than 1 % of the wider range span, on an asset that ran at least 80 % of the
+  preview. A standby or idle asset is not checked: with no flow, both sensors read the
+  loop temperature, which is correct (the reviewer's pass 1 finding on a standby chiller
+  was of this kind; the review prompt now says so).
+- Not built: "an asset in standby whose tags behave as if running". Tag formulas often
+  read another asset's state or a site value on purpose, and the preview has no
+  per-state tag statistics, so such a rule would flag correct designs.
+
+The preview report now carries each asset's share of time running
+(`DesignPreviewReport.Assets`, not part of its text summary) for these checks.
 
 ### Range repair
 

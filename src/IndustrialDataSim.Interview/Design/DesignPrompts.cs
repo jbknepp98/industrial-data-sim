@@ -108,6 +108,7 @@ public static class DesignPrompts
             - People: shifts that cover the 24 UTC hours exactly once; roles and skills of this industry; enough people with the skills every failure and preventive plan needs.
             - Failures: real failure modes of each asset type with plausible MTBF (running hours) and repair times; detection minutes; symptoms on the tags that would show them (needed for any failure a story degrades).
             - Preventive maintenance as such a site schedules it.
+            - Scale: the assets must add up to the capacity the brief states (a 6 MW hall needs enough UPS and PDU capacity for 6 MW of IT load). Give each asset that has a nameplate an attribute rated<Unit> (ratedKW, ratedKVA for electrical power) or capacity<Unit> (capacityTph, capacityLpm for throughput); a thermal duty takes another name (coolingCapacityKW). The service checks the asset's tags in that unit against it.
             - Tags (signals) are written in stage 4. You may reference tags that do not exist yet (a symptom's signal, signal("Area.Asset.Measurement") in a condition): name them in the Area.Asset.Measurement style; stage 4 must define every one, with exactly that tag.
             """,
         ["tables"] = """
@@ -131,7 +132,8 @@ public static class DesignPrompts
             - Define every tag that earlier stages reference (listed in the message), with exactly that tag.
             - Units are checked: both branches of a conditional, both sides of + and -, and min/max/clamp arguments must have the same unit, and the result must have the signal's unit. A plain number takes the unit of what it meets (`self.category == 'running' ? signal('Hall.PDU1.LoadKW') * 1.44 [A/kW] : 0` is amps in both branches). Convert one tag into another unit by multiplying with a constant whose bracket unit cancels (`[A/kW]`, `[degC/kW]`); never put a compound unit on a constant that stands alone in a branch.
             - Quality checks: the in-process or release tests this industry runs, on the events where it runs them, with realistic targets and limits; onFail into the table stage 3 made for held product, only when the plant holds product (a service plant has none: its checks write results or alarms, never holds). Define every check id earlier rules reference.
-            - KPIs: 3 to 6 KPIs this audience tracks, as formulas over the design (timeIn, rows, produced, meanRepair, signal history).
+            - KPIs: 3 to 6 KPIs this audience tracks, as formulas over the design (timeIn, rows, produced, meanRepair, signal history). Give each KPI whose plausible value you know an `expect: [low, high]` band in its unit; the service checks the preview against it before the review (and has built-in bands: PUE 1.05-2.5, OEE, yield, availability and utilization in % 0-100). When the brief states a capacity (6 MW of IT load, 220 t/h, 2,000 L), add a KPI that measures the load against it, with expect at 40-110 % of that capacity, and make site totals sum every asset of that kind.
+            - Scale: an asset attribute rated<Unit> (ratedKW) or capacity<Unit> in a throughput unit (capacityTph) is its nameplate; its tags in that unit must peak at or below about 110 % of it and, while it runs, reach at least 40 % of it (checked in the preview).
             """,
         ["stories"] = """
             # This stage: 5 of 5, stories
@@ -216,7 +218,7 @@ public static class DesignPrompts
             {
                 ["signals"] = Array("Historian tags."),
                 ["quality"] = Array("Quality checks."),
-                ["kpis"] = Array("KPIs { id, name, unit, formula }.")
+                ["kpis"] = Array("KPIs { id, name, unit, formula, expect? }; expect is [low, high] in the KPI's unit.")
             },
             _ => new JsonObject
             {
@@ -245,19 +247,23 @@ public static class DesignPrompts
 
     public const string ReviewToolName = "submit_review";
 
-    /// <summary>The reviewer's rubric. Blocking findings send the design back to the stages that own them (once).</summary>
+    /// <summary>The reviewer's rubric. Blocking findings send the design back to the stages that can fix them (at most <see cref="DesignPipelineOptions.MaxRevisions"/> times).</summary>
     public static string ReviewSystem() => $"""
         You review a simulated plant design for the Flow Data Simulator (PlantSim 3.0) before a person sees it, as an engineer who has worked in this industry for twenty years would. The design was written by another model in five stages; a deterministic engine ran it and the preview numbers below come from that run. Judge whether the demo audience would accept it as real.
 
         Rubric — check each:
         1. Equipment and process sequence are real for this industry (the assets, their states, the flow between them, the order of operations).
-        2. Magnitudes, units and rhythms are plausible: use the preview's numbers (cycle times, rates, tag means and ranges, utilization, downtime, failure counts, buffer extremes, KPI values). A tag that left its range in the preview is always a blocking finding.
+        2. Magnitudes, units and rhythms are plausible: use the preview's numbers (cycle times, rates, tag means and ranges, utilization, downtime, failure counts, buffer extremes, KPI values). A tag that left its range in the preview is a blocking finding, unless the engine reported it as minor (a failure symptom or story offset that carried a tag past 0, or a % past 100, where published values are clamped at the limit as a real instrument reads): do not repeat those as blocking.
         3. Table and column names, and Historian tags, are what a real site of this industry would use; records are filled the way its systems would fill them.
         4. The stories fit the audience and its pains (audienceLink), are discoverable in the tags and rows at their moments, and use a red herring and a hidden cause when the brief asked for them.
         5. Nothing from other industries (words, products, units, tables).
         6. Run-time issues in the preview (rule errors, formula failures) are blocking findings.
 
         Severity: "blocking" when an expert in the room would doubt the demo, a story would not show, or the engine reported a problem; "minor" for polish. Each finding names the top-level section (assets, buffers, operations, people, maintenance, failures, tables, demand, rules, signals, quality, kpis, stories, site, areas, materials), the JSON path when you know it (for example $.signals[4]), the problem and a concrete fix in the design's own terms. At most 12 findings, most important first.
+
+        owner_stage: the stage that must change for the fix, which is the stage that defines what is missing or wrong, not necessarily the stage where the symptom shows. outline: site, areas, materials. assets: assets, buffers, operations, people, maintenance, failures. tables: tables, demand, rules. signals: tags, quality checks, KPIs. stories: stories and their rules. A story that needs a table that does not exist is a tables finding; a total that misses equipment the plant lacks is an assets finding.
+
+        Before calling something missing, check the design: the core tables listed in the message always exist. An asset in standby, idle or off whose supply and return read the same temperature has no flow; that is plausible and not a finding by itself.
 
         Verdict: "pass" when there is no blocking finding, "revise" otherwise. Call {ReviewToolName} once.
 
@@ -289,7 +295,12 @@ public static class DesignPrompts
                                 ["section"] = new JsonObject { ["type"] = "string" },
                                 ["path"] = new JsonObject { ["type"] = "string" },
                                 ["problem"] = new JsonObject { ["type"] = "string" },
-                                ["fix"] = new JsonObject { ["type"] = "string" }
+                                ["fix"] = new JsonObject { ["type"] = "string" },
+                                ["owner_stage"] = new JsonObject
+                                {
+                                    ["type"] = "string", ["enum"] = new JsonArray("outline", "assets", "tables", "signals", "stories"),
+                                    ["description"] = "The stage that must change to fix it (the one that defines what is missing or wrong)."
+                                }
                             },
                             ["required"] = new JsonArray("severity", "section", "problem", "fix")
                         }

@@ -146,10 +146,10 @@ public static class DesignRangeRepair
         return copy;
     }
 
-    private static bool IsPercent(string unit) => unit == "%" || unit.Equals("percent", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsPercent(string unit) => unit == "%" || unit.Equals("percent", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Units whose values are signed by nature even when the designer's range starts at or above 0.</summary>
-    private static bool CanBeNegative(string unit) => unit is "degC" or "degF" or "°C" or "°F";
+    internal static bool CanBeNegative(string unit) => unit is "degC" or "degF" or "°C" or "°F";
 
     private static string FormulaText(JsonNode? node) => node is JsonValue value
         ? value.TryGetValue<string>(out var text) ? text.Trim()

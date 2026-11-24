@@ -79,7 +79,7 @@ hall, no products) and [biologics-suite.json](../examples/designs/biologics-suit
 | `signals` | 1–600, see Signals. | |
 | `quality` | *optional*, 0–30, see Quality. | |
 | `stories` | 1–5, see Stories. | |
-| `kpis` | *optional*, 0–20 `{ id, name, unit, formula }`. | |
+| `kpis` | *optional*, 0–20 `{ id, name, unit, formula, expect? }`. `expect` *optional*: `[low, high]`, the plausible band in the KPI's unit (two finite numbers, low below high). The engine ignores it; the AI design pipeline reports a preview value outside it before the realism review (PUE `[1.2, 1.8]`; an IT load at 40–110 % of the hall's stated capacity). | `design.kpi.invalid_expect` |
 
 ## Assets
 
@@ -837,7 +837,7 @@ unknown_column); `design.event.*` (invalid_pattern, unknown_target); `design.sig
 (invalid_tag, duplicate_tag, unknown_asset, invalid_unit, invalid_type, invalid_sample,
 invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table,
 hold_table_columns); `design.story.*` (invalid_time, event_outside_window, invalid_kind,
-unknown_target, invalid_target, invalid_parameter, unknown_parameter); `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
+unknown_target, invalid_target, invalid_parameter, unknown_parameter); `design.kpi.invalid_expect`; `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
 unknown_reference, type, unit, cycle, budget; pending_reference only in partial validation, where it is deferred; runtime at run time). Run-time engine
 issues (in `DesignRun.Issues`, never thrown): `design.formula.runtime`,
 `design.engine.planted_failure_skipped` (also a story failure whose asset stayed out of
@@ -921,6 +921,8 @@ hall in northern Virginia, 30 days of history, with **no materials or operations
   bearing degrades for five days, then fails; two hours earlier a PDU A3 firmware
   change moves Row C's load to the B side (`red_herring` on both PDU tags, with its
   change ticket and an alarm).
+- **KPI bands**: the PUE KPI declares `expect: [1.2, 1.8]` and the IT load KPI
+  `expect: [600, 1650]` kW (40–110 % of the hall's 1.5 MW).
 
 ## The biologics example
 
