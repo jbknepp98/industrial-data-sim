@@ -60,3 +60,46 @@ Plan complete. Record the release in memory and the handoff doc.
 </post-verification>
 
 </plan>
+
+<implementation-note date="2026-11-24">
+Pre-approval part done; the owner gate remains (scores, push, CI, tag, container switches,
+cleanup). Commits on `feature/v3-any-plant` (local): `ef1de62` (bounded snapshots, bounded
+Summary insight, story reveals), `16d5ef9` (specification, acceptance matrix, release notes,
+compatibility, CLAUDE.md, handoff, web README), `0968c28` (insight cache fix found live),
+`2d9f646` (version-only "3.0.0-rc.1"), then this note and the acceptance evidence.
+
+- **Snapshot growth.** Measured steel (fixture, run past the anchor): 4.01 MB at 30 days,
+  5.34 MB at 60, 6.55 MB at 89 with snapshot version 3. Version 4 keeps old rows of
+  rule-updated or looked-up tables by key, plus only the columns formulas can read (`row.*` of
+  that table's update rules, `lookup()`/`latest()` columns; the binder now records them):
+  3.16, 3.48, 3.69 MB (about 9 KB a day, keys only). `DesignEngine.EngineVersion` 4;
+  `CanResumeFrom` accepts 3 and 4 (a version 3 snapshot holds a superset), the store too;
+  others refused. Tests: `DesignSnapshotBoundTests` (90-day size and key-only slabs, exact resume
+  from 12- and 45-day snapshots, a rewritten version 3 snapshot resumes exactly, versions 2 and
+  5 refused). 2.0 golden guard unchanged.
+- **Summary cost.** `DesignInsight.Compute` at 30/60/90/180 days: steel 3.2/3.2/4.8/11.4 s,
+  data center 0.6/1.2/1.7/3.4 s, biologics under 0.1 s. Bounded: past 31 days each computation
+  captures a checkpoint 30 days back and the next resumes from it (steel refresh 1.6-2.0 s at 90
+  and 180 days, data center 0.6 s); story moments seen earlier are kept. Tested equal to a full
+  replay (KPIs, buffers, states, moments). Live found a second issue, fixed in `0968c28`: an
+  insight from early in a backfill was reused for 5 minutes after Live.
+- **Stories prompt.** The stories stage asks for `reveals` on every event; events without it
+  are a minor pipeline finding (`DesignReview.StoryRevealFindings`); the steel example now
+  explains every event. Scripted test `StoryEventsWithoutRevealsAreAskedForAndListedAsAMinorFinding`.
+- **Live** (details and per-plant table in `docs/release-3.0.0-acceptance.md`): PlanTestDC and
+  PlanTestBio designed from + New plant with uploaded documents, reviewed (`revise`), approved,
+  backfilled and Live on 127.0.0.1:8481, left running for scoring. PlanTestSteel failed twice
+  in the assets stage and was stopped at the two-attempt cap. The resume guard held on all
+  three. Historian restarted once during the DC backfill; Gallo retried and recovered,
+  BluebirdBev's process was restarted by Docker and resumed (see the acceptance record).
+- **Findings for the next candidate:** (1) the outline stage redeclares built-in units every
+  time (one repair each; drop such declarations in code); (2) unit hints for derived rates
+  ("Convert with a factor … 0.62 [kA/MW]") do not help with `mm^2*t*min/m3/h` → t/h, and
+  duration columns computed as a ratio of times come out dimensionless (`x * 1 [d]` hint was
+  not followed in two repairs); (3) the assets stage can write a `when` reading `op` on an
+  asset with no operation; (4) a nameplate on one module is applied to aggregate tags the
+  design attaches to that module (DC UPS); (5) designs seed story records with rules at fixed
+  times instead of letting the engine produce them (bio), which leaves engine-made and seeded
+  rows inconsistent; (6) KPI `expect` bands the model declares are often outside what its own
+  design produces (both plants' final blocking finding).
+</implementation-note>

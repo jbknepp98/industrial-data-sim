@@ -86,17 +86,23 @@ record their tables in `tables_json`, and Remove drops exactly those.
 
 Earlier live designs (Phases 8, 9 and the hardening passes): 12-41 minutes and 0.36-1.07 M
 input-equivalent plus 0.06-0.22 M output tokens, falling to about 18-29 minutes and
-0.36-0.60 M with caching and code repairs. The three rc.1 live designs are recorded in
-the acceptance matrix (A9) and summarized here after the run.
+0.36-0.60 M with caching and code repairs. The rc.1 live run (three interviews in
+parallel, acceptance A9): the data center hall took 57 minutes, 24 stage calls and 2
+reviews, 1.09 M input-equivalent and 0.32 M output (one attempt lost to a Gage HTTP 502);
+the biologics suite 44 minutes, 27 stage calls and 3 reviews, 0.88 M and 0.20 M; both
+needed a second attempt, which the interviewer asked before running. The steel mill failed
+in its assets stage twice (20 minutes, 0.14 M) and was not built.
 
 ## Known limits
 
 - **No physics or control fidelity.** Formulas give plausible shapes and magnitudes,
   not first-principles models or closed-loop control.
 - **One site per plant** (a site may have several areas).
-- **The AI review may still return `revise`.** Its findings are shown with the design
-  whatever the verdict, and you decide; a design can be changed or started again from
-  the interview.
+- **The AI review may still return `revise`, and a design may fail.** Its findings are
+  shown with the design whatever the verdict, and you decide; a design can be changed or
+  started again from the interview. In the rc.1 live run both built plants ended with
+  `revise` (data center: nameplate and PUE bands, two rule guards; biologics: one KPI
+  band), and the steel design failed twice in its assets stage.
 - **Snapshot bound.** 3.0 snapshots (version 4) keep every key and only the readable
   columns of old rule-written rows: a 90-day steel plant writes a 3.69 MB snapshot (6.55 MB
   before), growing by about 9 KB a day (one key per rule-written row; roughly 6 MB after a
