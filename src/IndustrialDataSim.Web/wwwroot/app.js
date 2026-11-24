@@ -1212,6 +1212,8 @@ function categoryClass(category) {
   return 'idle';
 }
 const words = id => String(id ?? '').replace(/_/g, ' ');
+/** A design number: whole numbers without decimals (8 incidents, not 8.00), others as fmtValue. */
+const fmtNumber = v => typeof v === 'number' && Number.isInteger(v) ? v.toLocaleString() : fmtValue(v);
 const MASTER_TABLES = new Set(['assets', 'people', 'skills', 'person_skills', 'materials']);
 const POWER_UNITS = new Set(['W', 'kW', 'MW', 'VA', 'kVA', 'MVA', 'hp']);
 
@@ -1236,8 +1238,8 @@ function renderDesignSummary() {
   const kpi = (big, label, small = '') => `<div class="sum-kpi"><b>${big}</b><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>`;
   const kpiTiles = (ins?.kpis || []).slice(0, 6).map(k => {
     const declared = s.kpis.find(x => x.id === k.id)?.expect;
-    return kpi(k.value == null ? '—' : `${esc(fmtValue(k.value))}${k.unit && k.unit !== 'ratio' ? `<span class="unit"> ${esc(k.unit)}</span>` : ''}`, esc(k.name),
-      k.value == null ? esc(k.problem || 'no value yet') : declared ? `expected ${esc(fmtValue(declared[0]))}–${esc(fmtValue(declared[1]))}` : '');
+    return kpi(k.value == null ? '—' : `${esc(fmtNumber(k.value))}${k.unit && k.unit !== 'ratio' ? `<span class="unit"> ${esc(k.unit)}</span>` : ''}`, esc(k.name),
+      k.value == null ? esc(k.problem || 'no value yet') : declared ? `expected ${esc(fmtNumber(declared[0]))}–${esc(fmtNumber(declared[1]))}` : '');
   });
   const tiles = [
     ...kpiTiles,
@@ -1286,18 +1288,18 @@ function designStory(s, o, ins, assets, state, moments, days, asOf) {
   sentences.push(`<b>${esc(s.simulation)}</b> simulates ${esc(s.site.name)}, a ${esc(s.site.industry)} site. ${esc(s.site.description)}`);
   if (s.audience?.product) sentences.push(`It makes or provides ${esc(s.audience.product)}.`);
   sentences.push(`The design has ${s.areas.length} area${s.areas.length === 1 ? '' : 's'} (${list(s.areas.map(a => esc(a.name)))}) and ${assets.length} assets` +
-    (s.materials.length ? `, moving ${list(s.materials.slice(0, 4).map(m => esc(lc(m.name))))}${s.materials.length > 4 ? ' and more' : ''}.` : '.'));
+    (s.materials.length ? `, moving ${list(s.materials.slice(0, 4).map(m => esc(m.name)))}${s.materials.length > 4 ? ' and more' : ''}.` : '.'));
   const unplanned = (o?.downtime || []).filter(d => lc(d.category) === 'unplanned').length;
   const life = [];
   const domain = Object.entries(counts).filter(([p, n]) => !MASTER_TABLES.has(p) && n > 0 && !['asset_states', 'downtime_events', 'work_orders', 'work_order_status', 'lots', 'lot_genealogy'].includes(p))
     .sort((a, b) => b[1] - a[1]).slice(0, 2);
-  for (const [p, n] of domain) life.push(`${num(n)} ${esc(words(p))} rows`);
+  for (const [p, n] of domain) life.push(`${num(n)} rows in ${esc(words(p))}`);
   if (counts.downtime_events !== undefined) life.push(`${num(counts.downtime_events)} downtime events (${num(unplanned)} unplanned)`);
   if (counts.work_orders !== undefined) life.push(`${num(counts.work_orders)} work orders`);
   sentences.push(`It has run for ${days} day${days === 1 ? '' : 's'}, since ${esc(fmtTime(s.window.startUtc))}` + (life.length ? `, with ${list(life)} so far.` : '.'));
   if (s.stories.length) {
     const past = moments.filter(m => Date.parse(m.when) <= asOf).map(m => m.when).sort();
-    sentences.push(`Its stor${s.stories.length === 1 ? 'y' : 'ies'}: ${list(s.stories.map(t => esc(lc(t.title))))}, told through ${moments.length} planted moment${moments.length === 1 ? '' : 's'}` +
+    sentences.push(`Its stor${s.stories.length === 1 ? 'y' : 'ies'}: ${list(s.stories.map(t => `“${esc(t.title)}”`))}, told through ${moments.length} planted moment${moments.length === 1 ? '' : 's'}` +
       (past.length ? `, the latest so far on ${esc(fmtTime(past[past.length - 1]))}.` : '.'));
   }
   const known = assets.filter(a => state.has(a.id));
@@ -1314,9 +1316,10 @@ const FLOW_UNIT = /^(gpm|cfm|m3\/h|m3\/min|L\/min|L\/h|L\/s)$/;
 function serviceWord(s, area) {
   const ids = new Set(area.assets.map(a => a.id));
   const units = (s.tags || []).filter(t => ids.has(t.asset)).map(t => t.unit);
-  if (units.some(u => POWER_UNITS.has(u))) return 'power';
-  if (units.some(u => FLOW_UNIT.test(u))) return 'flow';
-  return words(area.process);
+  // The quantity most of the area's tags measure: power, flow, or heat (temperatures).
+  const counts = { power: units.filter(u => POWER_UNITS.has(u)).length, flow: units.filter(u => FLOW_UNIT.test(u)).length, heat: units.filter(u => /^(degC|degF|K)$/.test(u)).length };
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return best[1] > 0 ? best[0] : words(area.process);
 }
 
 /**
@@ -1349,6 +1352,8 @@ function designFlowSvg(s, area, ins, now, state, storyCount) {
   const roots = area.assets.filter(a => !(into.get(a.id) || []).some(f => f.from.some(x => ids.has(x))));
   for (const a of roots) if (!a.parent || !ids.has(a.parent)) visit(a.id);
   for (const a of area.assets) visit(a.id); // children and anything not reached
+  // A buffer that feeds the next area closes the row, after every asset of this one.
+  nodes.sort((x, y) => (x.kind === 'buffer' && x.leaves ? 1 : 0) - (y.kind === 'buffer' && y.leaves ? 1 : 0));
   // The material on the move: the first buffer's, else what the assets produce, else what the area serves.
   const firstBuffer = nodes.find(n => n.kind === 'buffer');
   const produced = area.assets.flatMap(a => a.produces || [])[0];

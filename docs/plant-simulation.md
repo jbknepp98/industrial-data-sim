@@ -1674,8 +1674,8 @@ fill from the insight, each asset with its state LED (category: running green, s
 blocked or setup amber, down or maintenance red, else grey), its first live number tag
 and a purple badge counting its story moments. Tokens move along a row while any of its
 assets runs, labeled by the material on the move (`liquid steel`, `slab`; `seed culture`)
-or, in an area without material buffers, by what its assets serve judged by their tags'
-units (`power`, `flow`, else the area's process). **Timeline:** one lane per area with
+or, in an area without material buffers, by what most of its assets' tags measure
+(`power`, `flow`, or `heat` for temperatures; else the area's process). **Timeline:** one lane per area with
 unplanned downtime red, planned work amber and story moments purple (at the time each
 showed; moments still to come hollow, the axis extended up to three days ahead); moments
 on no asset get a Site lane. Light and dark themes and phone width as the rest of the page.
