@@ -1,6 +1,6 @@
 # Claude Code project handoff
 
-Updated November 22, 2026, for the 2.0 work. Owner: Jeff Knepper. Repository:
+Updated November 23, 2026, for 3.0.0-rc.1 (2.0 parts from November 22). Owner: Jeff Knepper. Repository:
 https://github.com/jbknepp98/industrial-data-sim.git
 
 The repository holds two products. The **plant simulator** (2.0, a release
@@ -11,7 +11,42 @@ candidate) is where current work happens; this first part is about it. The
 This document transfers engineering context, not credentials. Never copy secrets
 from chat transcripts, env files or logs into code, prompts, logs or documents.
 
-## Status now (November 23, 2026)
+## 3.0 status (November 23, 2026)
+
+- **Prepared, not pushed or tagged:** 3.0.0-rc.1 on branch `feature/v3-any-plant`
+  (worktree `wt-timebase-look`). + New plant has the AI design any plant in five checked
+  stages plus a realism review, run by a second engine; 2.0 plants keep the 2.0 engine.
+  Scope and gates: [release-3.0.0-specification.md](release-3.0.0-specification.md),
+  [release-3.0.0-acceptance.md](release-3.0.0-acceptance.md). Plan and per-phase notes:
+  [11232026_any-plant-design-engine/](11232026_any-plant-design-engine/plan.md) (phases
+  1-11; the implementation notes record every live run).
+- **Waiting for the owner:** realism scores for the three live AI-designed plants
+  (`PlanTestSteel`, `PlanTestDC`, `PlanTestBio`, left running on the test container on
+  127.0.0.1:8481; acceptance A12), then approval to push, CI on the version commit, the
+  tag `v3.0.0-rc.1`, and switching 8480 and the Mini to the rc.1 image. After that,
+  remove the three PlanTest plants with their Datasets and the test container.
+- **Read first for 3.0:** `plan.md` and `phase-11-plan.md` in the plan folder,
+  [plant-design-format.md](plant-design-format.md), and the "3.0 …" sections of
+  [plant-simulation.md](plant-simulation.md) (engine, runtime, design pipeline, the
+  interview and page, views from the design).
+- **Architecture (3.0 additions):** `Core/Formula` (formula language), `Core/Design`
+  (format, loader, engine, preview, Connect spec), `Runtime/IPlantRuntimeModel` and
+  `PlantRuntimeModels` (engine choice by `flowsim_simulations.engine`),
+  `Interview/Design` (stages, prompts, pipeline, review, routing, sanity checks, range
+  repair), `Interview/DesignStore` (`flowsim_design*`), `Web/PlantBrowser.Design`,
+  `Web/DesignInsights`, `Web/DemoGuide.Design`.
+- **Contracts added by 3.0:** 2.0 golden outputs byte-identical (`PlantGoldenOutputTests`);
+  `DesignEngine.EngineVersion` (4) bumps for any 3.0 output or snapshot layout change and
+  `CanResumeFrom` says which older snapshots still resume; no AI at run time and no
+  AI-written code; every design step stored.
+- **Bounds (Phase 11):** a 90-day steel snapshot is 3.69 MB (version 4); the Summary's
+  insight reruns at most 31 days once a plant is older than that.
+- **Tests:** see the acceptance matrix (A14) for the count on the version commit;
+  Postgres-gated tests need `FLOWSIM_TEST_PG`, live Gage tests `FLOWSIM_TEST_GAGE=1`.
+- **Next work after rc.1:** the open rows of the 3.0 acceptance matrix; a page path to
+  import a design file; cost (one cached prefix across stages, patch-style repairs).
+
+## 2.0 status (November 23, 2026)
 
 - **Released:** 1.0.1 (tag `v1.0.1` on `192aaab`), the session simulator.
 - **Candidate:** 2.0.0-rc.3 (tag `v2.0.0-rc.3` on `f753bcd`, CI run 45118826885):

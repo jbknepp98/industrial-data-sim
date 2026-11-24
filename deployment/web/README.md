@@ -184,8 +184,8 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
   approved, superseded, failed). **View** shows its stages, review rounds and
   plan; **Start from this** opens a new interview with that design as the base
   (rename it or change parts of it there).
-- For designed (3.0) plants this version shows status and delivery on the Plants
-  list, but not yet their Summary, Time series or Tables, demo guide or Gage kit.
+- Designed (3.0) plants have the same Summary, Time series, Tables, demo guide and
+  Gage briefs as 2.0 plants, built from their design.
 - **Plants** lists only the plants this page built; plants started with the CLI
   or other tools, such as BluebirdBev, are not shown. Open one in its own tab:
   Stop, Start and Remove at the top, then **Summary** (run, where the data is,
@@ -226,16 +226,15 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
 - **Storage:** interviews, their messages and attached files are kept in
   `flow_data_sim` (`flowsim_interviews`, `flowsim_interview_messages`,
   `flowsim_interview_attachments`).
-- **3.0 registry columns (3.0 development builds):** on first start the container
+- **3.0 registry columns (3.0.0-rc.1):** on first start the container
   adds `engine` and `tables_json` to `flowsim_simulations` and `engine` to
   `flowsim_snapshots` when they are missing (existing plants read as engine
   `plant` and run exactly as before; older containers on the same database are not
   affected). This needs `flowsim_writer` to own those tables, as
   `deployment/postgres/01_bootstrap.sql` sets up. Hosting loads each plant with the
-  engine its registry row names, so a 3.0 design admitted with
-  `plant design build` and given a row in `flowsim_web_plants` is hosted like a
-  page-built plant; the page does not list it until 3.0 designs can be approved on
-  the page.
+  engine its registry row names. It also adds `flavor` to `flowsim_interviews` and
+  creates the design tables `flowsim_designs`, `flowsim_design_stages` and
+  `flowsim_design_reviews`.
 
 ## Troubleshooting
 

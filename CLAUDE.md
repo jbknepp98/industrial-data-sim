@@ -2,19 +2,25 @@
 
 Read `AGENTS.md` first. Its human-readable code, actionable errors, bounded safe
 logging, test and documentation rules apply to this project. Then read
-`docs/claude-code-handoff.md`: its first part covers the current 2.0 work (status,
+`docs/claude-code-handoff.md`: its first part covers the current 3.0 and 2.0 work (status,
 reading order, architecture, rules for live checks, next work), and its second part
 is the original 1.0 handoff.
 
 The repository holds two products:
 
-- **Plant simulator, 2.0.0-rc.3** (tag `v2.0.0-rc.3`, November 23, 2026; a candidate,
-  not a release: rc.2 plus the Timebase Plant Simulator page, uploads, rebuild in
-  place, the Gage kit and the plant browser). Scope and gates: `docs/release-2.0.0-specification.md` and
-  `docs/release-2.0.0-acceptance.md`. How it works: `docs/plant-simulation.md`; owner
+- **Plant simulator, 3.0.0-rc.1 prepared** (branch `feature/v3-any-plant`, November 23,
+  2026; version commit local, not pushed or tagged until the owner scores the three
+  live AI-designed plants and approves): + New plant has the AI design any plant (steel,
+  data center, biologics, …) in five checked stages plus a realism review, run by a
+  second engine (`Core/Design`, `Core/Formula`, `Interview/Design`). Scope and gates:
+  `docs/release-3.0.0-specification.md` and `docs/release-3.0.0-acceptance.md`; plan
+  `docs/11232026_any-plant-design-engine/`; format `docs/plant-design-format.md`. 2.0
+  plants keep the 2.0 engine; the last tagged candidate is **2.0.0-rc.3** (tag
+  `v2.0.0-rc.3`; scope `docs/release-2.0.0-specification.md`, gates
+  `docs/release-2.0.0-acceptance.md`). How it works: `docs/plant-simulation.md`; owner
   decisions: `docs/design-plant-simulation.md`. Projects: `src/IndustrialDataSim.Core`
-  (engine), `Runtime` (Postgres, Historian, Pulse Gage client), `Interview` (the
-  need-first interview tool loop; Core has no LLM dependency), `Web`
+  (engines), `Runtime` (Postgres, Historian, Pulse Gage client), `Interview` (the
+  need-first interview tool loop and the design pipeline; Core has no LLM dependency), `Web`
   (`flow-data-simulator-web`: the interview page with in-container plant hosting) and
   `Cli`. The web image is built from `deployment/web/Dockerfile`; setup is
   `deployment/web/README.md`. The interview skill is `skills/flow-data-simulator`
@@ -43,7 +49,9 @@ plant container `bluebirdbev-plant` (image `flow-data-simulator:2.0.0-dev`, a lo
 build, not a release) writing tags to the `Test` Dataset; and the web container
 `flow-data-simulator-web` on 127.0.0.1:8480 from the compose snippet (image
 `flow-data-simulator-web:2.0.0-rc.3`, the CI-built candidate), hosting the page-built
-plant Gallo, which is real: never remove or rebuild it. The page lists only plants it
+plant Gallo, which is real: never remove or rebuild it. During 3.0.0-rc.1 acceptance a test
+container on 127.0.0.1:8481 (a local `3.0.0-rc.1-dev-*` image) hosts the PlanTest plants
+the owner scores; 8480 and the Mini move to rc.1 only on the owner's approval. The page lists only plants it
 built, so BluebirdBev is not shown and never touched. Live checks use simulation names starting with
 `PlanTest`. A simulation only touches tables with its own prefix; never touch another
 simulation's tables. Do not change Pulse settings without asking.

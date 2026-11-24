@@ -1,8 +1,27 @@
 # Compatibility record
 
-## 3.0 development, Phase 6: runtime integration (November 23, 2026, unreleased)
+## Release 3.0.0-rc.1 (prepared November 23, 2026; not yet pushed or tagged)
 
-Branch `feature/v3-any-plant`; no image or version yet (3.0.0-rc.1 is Phase 11).
+Candidate, not a release: AI-designed plants on a second engine, plus the changes held
+after 2.0.0-rc.3 (see release notes). Same base image (Debian 13 trixie-slim, .NET 10
+self-contained, user `datasim`, SIGINT stop), Timebase stack and Postgres as 2.0.0-rc.3.
+
+| Item | 3.0.0-rc.1 |
+| --- | --- |
+| 2.0 plants | Unchanged: engine `plant` (2.0 `EngineVersion` 4); golden outputs byte-identical |
+| 3.0 plants | Engine `design`, `DesignEngine.EngineVersion` 4; resumes from snapshot versions 3 and 4, replays from the start otherwise |
+| Design format | `kind` `plant-design`, `schemaVersion` 1 |
+| Postgres (additive, applied on first start when the writer owns the tables) | `flowsim_simulations.engine`, `.tables_json`; `flowsim_snapshots.engine`; `flowsim_interviews.flavor`; new `flowsim_designs`, `flowsim_design_stages`, `flowsim_design_reviews`. Older containers keep working on the upgraded database |
+| Gage (owner's Pulse, `anthropic/claude` = claude-sonnet-4-6) | Forced tool choice: yes. Extended thinking: not passed through (probed; calls run without it). Prompt caching: passed through (probed) |
+
+| Architecture | Evidence |
+| --- | --- |
+| linux-arm64 | Local dev image built from `deployment/web/Dockerfile` at the version commit (`flow-data-simulator-web:3.0.0-rc.1-dev-<sha>`) and run as a test container on 127.0.0.1:8481 on Docker Desktop on Apple Silicon against the stack below for the three live designs (acceptance A9-A12). The CI-built image comes after the owner approves the push. |
+| linux-x64 | CI build and smoke only, after the push. |
+
+## 3.0 development, Phase 6: runtime integration (November 23, 2026)
+
+Branch `feature/v3-any-plant`; recorded during development, now part of 3.0.0-rc.1.
 
 - **Registry schema.** `flowsim_simulations` gains `engine text NOT NULL DEFAULT 'plant'`
   and `tables_json text`; `flowsim_snapshots` gains `engine text NOT NULL DEFAULT 'plant'`.
@@ -22,7 +41,8 @@ Branch `feature/v3-any-plant`; no image or version yet (3.0.0-rc.1 is Phase 11).
 - **Removal.** Plants admitted from now on record their tables; `plant remove` drops
   exactly those. Plants admitted earlier drop the 2.0 tables with their prefix, as before.
 - **Snapshots** are keyed by engine as well as engine version, so the 2.0 (version 4) and
-  3.0 (version 3) engines never resume from each other's state.
+  3.0 (version 3 then; version 4 since 3.0.0-rc.1, which still resumes version 3) engines
+  never resume from each other's state.
 - **CLI.** `plant design validate|preview|build`; `plant sync|status|run|remove` work for
   either engine and `plant status` reports the engine.
 

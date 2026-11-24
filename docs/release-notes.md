@@ -1,6 +1,115 @@
-# Unreleased (after 2.0.0-rc.3)
+# industrial-data-sim 3.0.0-rc.1: release candidate (prepared, not yet tagged)
 
-Held for more work before rc.4 (owner decision, November 23, 2026).
+Candidate, not a release. Prepared November 23, 2026 on `feature/v3-any-plant`: the
+version commit is local until the owner scores the three live AI-designed plants
+([acceptance A12](release-3.0.0-acceptance.md)) and approves the push; then CI, the tag
+`v3.0.0-rc.1` on the version commit, and the switch of the 8480 container and the Mini.
+Scope and gates: [release-3.0.0-specification.md](release-3.0.0-specification.md) and
+[release-3.0.0-acceptance.md](release-3.0.0-acceptance.md). 2.0.0-rc.4 is not released
+separately: its changes (listed at the end of this section) are part of this candidate.
+
+## 3.0 plants: designed by the AI for any industry
+
+- **+ New plant now designs the plant.** Describe the site and who will watch, attach
+  documents (an equipment list, a P&ID-style description), and the interviewer confirms
+  the plan in plain words, then designs the plant in five checked stages (outline; assets
+  and flows; tables and lifecycles; signals and quality; stories). Each stage is checked
+  by the engine and repaired by the model (up to twice), then a separate **realism
+  review** by the same Gage model judges the whole design against a rubric (equipment
+  and sequence, magnitudes and units, rhythms, table and column vocabulary, stories that
+  can be found in the data), with the engine's preview numbers and checks beside it, and
+  can send blocking findings back to the stage that owns them (at most two rounds). You
+  see the design (areas and flow, equipment with states, tables and columns, tags by
+  equipment, stories), the findings and a preview, and approve. Steel mills, data center
+  halls and biologics suites are the proving cases; nothing is copied from a fixed base
+  plant.
+- **A second engine runs 3.0 plants.** A plant design is a structured description:
+  areas, assets with state machines, materials and buffers, batch, continuous and
+  discrete operations, demand, people and skills, failure modes with detection and
+  symptoms, maintenance, the plant's own domain tables and the rules that write them,
+  tags as text formulas, quality checks and holds, KPIs and stories. Formulas are a safe,
+  unit-checked language with no I/O; no AI runs while a plant runs and the AI writes no
+  code. The same design and seed give the same rows and tags byte for byte, from the
+  start or resumed from a snapshot. Every 3.0 plant has a shared core (assets, people
+  and skills, asset states, downtime, work orders and their status history, lots and
+  genealogy, quality holds) plus tables named in its own industry's words.
+- **Designs are kept.** Every stage, repair, amendment and review is stored
+  (`flowsim_designs`, `flowsim_design_stages`, `flowsim_design_reviews`). **Designs** in
+  the left menu lists them; **View** shows stages, reviews and the plan; **Start from
+  this** opens a new interview with that design as the base.
+- **Views from the design.** A 3.0 plant's Summary (a paragraph in its own words, KPIs
+  with their expected bands, an animated flow per area with buffer fill and live values,
+  a timeline of downtime and story moments, records), Tables, Time series, demo guide,
+  Gage prompts and the Connect and Atlas briefs are all built from its design.
+- **Guards.** After a failed design the interviewer must ask you before it resumes or
+  starts again (`tool.resume_needs_user`, `tool.redesign_needs_user`). Small tag-range
+  excursions are repaired in code; KPI bands, nameplates, supply/return pairs, duplicate
+  rows and symptoms past physical limits are checked before the review; a KPI the model
+  cannot fix after two repairs is dropped as a minor finding; story events without
+  `reveals` text are a minor finding (the stories stage is asked for it on every event,
+  so the demo guide is not thin).
+
+## 2.0 plants keep running
+
+Gallo, BluebirdBev and every plant built from a storyline keep the 2.0 engine and
+behave exactly as before (the 2.0 golden outputs are byte-identical). Their interview,
+stop and start, change and rebuild work as in 2.0.0-rc.3. 2.0 plants are not converted
+to designs.
+
+## Upgrading: registry and interview tables (additive)
+
+On first start the 3.0 container adds, only where missing:
+`engine text NOT NULL DEFAULT 'plant'` and `tables_json text` to `flowsim_simulations`,
+`engine text NOT NULL DEFAULT 'plant'` to `flowsim_snapshots`, `flavor text` to
+`flowsim_interviews`, and creates `flowsim_designs`, `flowsim_design_stages` and
+`flowsim_design_reviews`. Existing rows read as engine `plant` and interview flavor
+`plant` (NULL), so existing plants and interviews are unchanged, and 2.0.0-rc.3
+containers keep working on the upgraded database (they name their columns). This needs
+`flowsim_writer` to own the tables, as `deployment/postgres/01_bootstrap.sql` sets up. If
+it does not, 2.0 plants keep running and approving a design fails with
+`plant.registry_upgrade_needed`, whose message names the SQL for the database owner to
+run once (the same statements are in `01_bootstrap.sql`). Plants admitted from 3.0 on
+record their tables in `tables_json`, and Remove drops exactly those.
+
+## Gage
+
+- **Capability probe, not assumption.** The client probes what Pulse's Gage proxy
+  passes through. Measured on the owner's Pulse (November 23, 2026, `anthropic/claude`
+  answered by claude-sonnet-4-6): forced tool choice works; extended thinking is **not**
+  passed through, so design calls run without it.
+- **Prompt caching works through Gage** (probed live: a 12,290-token system prompt
+  written by the first call and read by the second). Stage calls cache the system prompt,
+  the first message and the newest user message; reviews cache the system prompt.
+- Per-request output limits up to 64,000 tokens for design calls.
+
+## Measured cost and time of a design
+
+Earlier live designs (Phases 8, 9 and the hardening passes): 12-41 minutes and 0.36-1.07 M
+input-equivalent plus 0.06-0.22 M output tokens, falling to about 18-29 minutes and
+0.36-0.60 M with caching and code repairs. The three rc.1 live designs are recorded in
+the acceptance matrix (A9) and summarized here after the run.
+
+## Known limits
+
+- **No physics or control fidelity.** Formulas give plausible shapes and magnitudes,
+  not first-principles models or closed-loop control.
+- **One site per plant** (a site may have several areas).
+- **The AI review may still return `revise`.** Its findings are shown with the design
+  whatever the verdict, and you decide; a design can be changed or started again from
+  the interview.
+- **Snapshot bound.** 3.0 snapshots (version 4) keep every key and only the readable
+  columns of old rule-written rows: a 90-day steel plant writes a 3.69 MB snapshot (6.55 MB
+  before), growing by about 9 KB a day (one key per rule-written row; roughly 6 MB after a
+  year). Version 3 snapshots from development builds still resume.
+- **Summary cost bound.** The Summary's KPIs and moments come from an offline rerun.
+  Once a plant is older than 31 days a refresh resumes from a checkpoint 30 days back
+  (steel 1.6-2.0 s at 90 and 180 days, data center 0.6 s); only the first view after the
+  web process starts replays the whole history (steel 4.8 s at 90 days, 11.4 s at 180).
+  KPIs whose windows are longer than 30 days read only the last 30 days.
+- A design takes 15-30 minutes and several hundred thousand Gage tokens; there is no
+  page path to import a design file, and designs are not edited by hand.
+
+## Also in this candidate (held after 2.0.0-rc.3)
 
 - **The page is now Timebase PlantSim** (was Timebase Plant Simulator; owner
   decision, November 23, 2026): the browser title and the name under "TIMEBASE".
