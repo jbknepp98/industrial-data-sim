@@ -28,6 +28,17 @@ public sealed record DesignPreviewTable(string Name, bool Core, int Rows, int In
 public sealed record DesignPreviewTag(string Tag, string Unit, string? Asset, double RangeMinimum, double RangeMaximum, long Checked, long OutOfRange,
     double? RawMinimum, double? RawMaximum, double? Mean, IReadOnlyList<KeyValuePair<DateTimeOffset, object?>> Coarse);
 
+/// <summary>
+/// Rows written twice for one event: <c>same_key</c> when rules wrote the same key of a table
+/// more than once for one event, <c>same_row</c> when different rules inserted rows with
+/// identical values (all but the key) for one event. <see cref="Count"/> is how many events
+/// did so; <see cref="Utc"/> is the first.
+/// </summary>
+public sealed record DesignPreviewDuplicate(string Kind, string Table, IReadOnlyList<string> Rules, DateTimeOffset Utc, string Event, int Count)
+{
+    public const string SameKey = "same_key", SameRow = "same_row";
+}
+
 /// <summary>An area's share of time running and its downtime over the run.</summary>
 public sealed record DesignPreviewArea(string Area, string Name, int Assets, double UtilizationPercent, double UnplannedDowntimeHours, double PlannedDowntimeHours, int Failures);
 
@@ -50,6 +61,9 @@ public sealed record DesignPreviewReport(
     IReadOnlyList<DesignPreviewBuffer> Buffers, IReadOnlyList<DesignPreviewKpi> Kpis, IReadOnlyList<DesignStoryMoment> Moments,
     IReadOnlyList<DesignRuntimeIssue> Issues)
 {
+    /// <summary>Rows that one event wrote twice (a duplicated rule, or two rules on one key); a design error.</summary>
+    public IReadOnlyList<DesignPreviewDuplicate> Duplicates { get; init; } = [];
+
     /// <summary>Tags whose checked values left their range.</summary>
     public IReadOnlyList<DesignPreviewTag> OutOfRange => Tags.Where(t => t.OutOfRange > 0).ToList();
 
@@ -81,6 +95,8 @@ public sealed record DesignPreviewReport(
             text.AppendLine(FormattableString.Invariant($"  {moment.HappenedUtc ?? moment.PlannedUtc:yyyy-MM-dd HH:mm} {moment.Story}.{moment.Event} ({DesignReaders.SnakeCase(moment.Kind.ToString())} on {moment.Target}): {moment.Description}") +
                 (moment.Tags.Count > 0 ? $" Tags: {string.Join(", ", moment.Tags)}." : "") +
                 (moment.Rows.Count > 0 ? $" Rows: {string.Join(", ", moment.Rows.Select(r => r.Table + " " + r.Key))}." : ""));
+        foreach (var duplicate in Duplicates)
+            text.AppendLine(FormattableString.Invariant($"Duplicate rows ({duplicate.Kind}): {duplicate.Table} written twice by rule(s) {string.Join(", ", duplicate.Rules)} for {duplicate.Count} event(s), first {duplicate.Utc:yyyy-MM-dd HH:mm} on {duplicate.Event}."));
         text.AppendLine(Issues.Count == 0 ? "Issues: none." : $"Issues: {Issues.Count}");
         foreach (var issue in Issues) text.AppendLine($"  {issue.Code} at {issue.Path}: {issue.Message}");
         return text.ToString();
@@ -100,7 +116,52 @@ public static class DesignPreview
         var tags = signals.Tags.Select(tag => BuildTag(signals, tag, run, options)).ToList();
         var issues = run.Issues.Concat(signals.Issues).ToList();
         return new DesignPreviewReport(design.Simulation, design.Site.Name, design.Site.Industry, run.StartUtc, run.EndUtc,
-            tables, tags, BuildAreas(run), BuildBuffers(run), BuildKpis(run), run.StoryMoments, issues);
+            tables, tags, BuildAreas(run), BuildBuffers(run), BuildKpis(run), run.StoryMoments, issues)
+        { Duplicates = BuildDuplicates(run) };
+    }
+
+    /// <summary>
+    /// Rule writes grouped by the event that caused them (instant, event and table): the same
+    /// key written more than once, or inserts by different rules whose rows are identical
+    /// apart from the key (a duplicated rule with an id() key). Columns holding the row's own
+    /// key are left out of the comparison. One entry per kind, table and rules, with a count.
+    /// </summary>
+    private static List<DesignPreviewDuplicate> BuildDuplicates(DesignRun run)
+    {
+        var inserted = new Dictionary<(DateTimeOffset, string, string), IReadOnlyDictionary<string, object?>>();
+        foreach (var change in run.Changes.Where(c => c.Operation == "insert")) inserted.TryAdd((change.Utc, change.Table, change.Key), change.Columns);
+        var found = new Dictionary<(string Kind, string Table, string Rules), DesignPreviewDuplicate>();
+        void Add(string kind, string table, IEnumerable<string> rules, DesignRuleWrite first)
+        {
+            var list = rules.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+            var key = (kind, table, string.Join(",", list));
+            string occurrence = first.EventKind + ":" + first.EventTarget + (first.EventDetail is null ? "" : "." + first.EventDetail);
+            found[key] = found.TryGetValue(key, out var seen) ? seen with { Count = seen.Count + 1 } : new DesignPreviewDuplicate(kind, table, list, first.Utc, occurrence, 1);
+        }
+        foreach (var group in run.RuleWrites.GroupBy(w => (w.Utc, w.EventKind, w.EventTarget, w.EventDetail, w.Table)))
+        {
+            var writes = group.ToList();
+            if (writes.Count < 2) continue;
+            foreach (var sameKey in writes.GroupBy(w => w.Key, StringComparer.Ordinal).Where(g => g.Count() > 1))
+                Add(DesignPreviewDuplicate.SameKey, group.Key.Table, sameKey.Select(w => w.Rule), sameKey.First());
+            var inserts = writes.Where(w => w.Operation == "insert" && inserted.ContainsKey((w.Utc, w.Table, w.Key))).ToList();
+            for (int i = 0; i < inserts.Count; i++)
+                for (int j = i + 1; j < inserts.Count; j++)
+                    if (inserts[i].Rule != inserts[j].Rule && inserts[i].Key != inserts[j].Key &&
+                        SameValues(inserted[(inserts[i].Utc, inserts[i].Table, inserts[i].Key)], inserts[i].Key, inserted[(inserts[j].Utc, inserts[j].Table, inserts[j].Key)], inserts[j].Key))
+                        Add(DesignPreviewDuplicate.SameRow, group.Key.Table, [inserts[i].Rule, inserts[j].Rule], inserts[i]);
+        }
+        return found.Values.ToList();
+    }
+
+    private static bool SameValues(IReadOnlyDictionary<string, object?> a, string keyA, IReadOnlyDictionary<string, object?> b, string keyB)
+    {
+        static Dictionary<string, string?> Values(IReadOnlyDictionary<string, object?> row, string key) =>
+            row.Where(p => !string.Equals(Convert.ToString(p.Value, CultureInfo.InvariantCulture), key, StringComparison.Ordinal))
+                .ToDictionary(p => p.Key, p => Convert.ToString(p.Value, CultureInfo.InvariantCulture), StringComparer.Ordinal);
+        var left = Values(a, keyA);
+        var right = Values(b, keyB);
+        return left.Count > 0 && left.Count == right.Count && left.All(p => right.TryGetValue(p.Key, out var v) && v == p.Value);
     }
 
     private static List<DesignPreviewTable> BuildTables(DesignRun run, DesignPreviewOptions options)

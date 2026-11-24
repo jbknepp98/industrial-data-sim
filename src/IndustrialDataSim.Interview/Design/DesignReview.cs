@@ -27,15 +27,19 @@ public sealed record DesignFinding(string Severity, string Section, string? Path
 /// <summary>One review round as the pipeline stores and reports it.</summary>
 /// <param name="Verdict">The effective verdict: <c>revise</c> when any finding (reviewer or engine) is blocking, else <c>pass</c>.</param>
 /// <param name="ReviewerVerdict">What the reviewer itself answered.</param>
+/// <param name="Fixes">Range fixes code applied before this round (<see cref="DesignRangeRepair"/>); the preview and findings are of the fixed design.</param>
 public sealed record DesignReviewResult(int Round, string Verdict, string ReviewerVerdict, string Summary, IReadOnlyList<DesignFinding> Findings, InterviewUsage Usage)
 {
     public const string Pass = "pass", Revise = "revise";
 
-    /// <summary>The stored findings_json: <c>{ summary, reviewerVerdict, findings: [...] }</c>.</summary>
+    public IReadOnlyList<DesignRangeFix> Fixes { get; init; } = [];
+
+    /// <summary>The stored findings_json: <c>{ summary, reviewerVerdict, findings: [...], fixes: [...] }</c>.</summary>
     public string FindingsJson() => new JsonObject
     {
         ["summary"] = Summary, ["reviewerVerdict"] = ReviewerVerdict,
-        ["findings"] = new JsonArray(Findings.Select(f => (JsonNode)f.ToJson()).ToArray())
+        ["findings"] = new JsonArray(Findings.Select(f => (JsonNode)f.ToJson()).ToArray()),
+        ["fixes"] = new JsonArray(Fixes.Select(f => (JsonNode)f.ToJson()).ToArray())
     }.ToJsonString();
 }
 
@@ -95,6 +99,7 @@ public static class DesignReview
                 (dry.Count > 0 ? $" The stock buffer(s) {string.Join(", ", dry)} have no producer and ran dry." : ""),
                 "Make the area run near its planned rate: leave the buffer out of raw-material flows (an unlimited source), give each asset transitions that start its operation again when input is there, and balance the rates between stages.", "engine"));
         }
+        findings.AddRange(DuplicateRuleFindings(design, preview));
         foreach (var issue in preview.Issues.GroupBy(i => (i.Code, i.Path)).Select(g => g.First()).Take(MaxEngineFindings))
         {
             var owner = DesignStages.OwnerOfPath(issue.Path, int.MaxValue);
@@ -103,6 +108,56 @@ public static class DesignReview
                 "Fix the formula or rule at this path so the engine reports no issue.", "engine"));
         }
         return findings;
+    }
+
+    /// <summary>
+    /// Duplicate rows are blocking (hardening between phases 9 and 10; a live data hall
+    /// wrote every CRAH reading twice from two identical rules and the reviewer called it
+    /// minor). Two checks, both sent to the stage that owns the later rule (tables, or
+    /// stories for the rules it appended):
+    /// <list type="bullet">
+    /// <item>Static: a rule identical to an earlier one (same event, table, action,
+    /// condition and columns; for an insert the key formula is ignored, since two
+    /// <c>id()</c> keys still give two copies of one row).</item>
+    /// <item>From the preview: an event that wrote the same key of a table twice, or two
+    /// rules that inserted identical rows for one event (<see cref="DesignPreviewReport.Duplicates"/>).</item>
+    /// </list>
+    /// </summary>
+    internal static List<DesignFinding> DuplicateRuleFindings(PlantDesign design, DesignPreviewReport preview)
+    {
+        var findings = new List<DesignFinding>();
+        var rules = design.Rules.ToList();
+        var first = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < rules.Count; i++)
+        {
+            string signature = RuleSignature(rules[i]);
+            if (!first.TryGetValue(signature, out int earlier)) { first[signature] = i; continue; }
+            findings.Add(new(DesignFinding.Blocking, "rules", $"$.rules[{i}]",
+                $"Rule {rules[i].Id} repeats rule {rules[earlier].Id} ($.rules[{earlier}]): same event ({rules[i].On.Text}), table {rules[i].Table}, condition and columns, so every such event writes the row twice.",
+                $"Remove rule {rules[i].Id}, or make it write something rule {rules[earlier].Id} does not (another event, condition or columns).", "engine"));
+        }
+        var reported = findings.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var duplicate in preview.Duplicates.Take(MaxEngineFindings))
+        {
+            int index = duplicate.Rules.Select(id => rules.FindIndex(r => r.Id == id)).Where(n => n >= 0).DefaultIfEmpty(-1).Max();
+            string? path = index >= 0 ? $"$.rules[{index}]" : null;
+            if (path is not null && reported.Contains(path)) continue; // the static check already names this rule
+            string what = duplicate.Kind == DesignPreviewDuplicate.SameKey
+                ? $"wrote the same {duplicate.Table} row more than once for one event"
+                : $"inserted identical {duplicate.Table} rows (all but the key) for one event";
+            findings.Add(new(DesignFinding.Blocking, "rules", path,
+                FormattableString.Invariant($"Rule(s) {string.Join(", ", duplicate.Rules)} {what}: {duplicate.Count} event(s) in the preview, the first {duplicate.Utc:yyyy-MM-dd HH:mm} UTC on {duplicate.Event}."),
+                "Write each record once per event: merge the rules into one, or give them different events or conditions.", "engine"));
+        }
+        return findings;
+    }
+
+    /// <summary>What a rule does, without its id (and without the key for an insert), with whitespace in formulas collapsed.</summary>
+    private static string RuleSignature(DesignRule rule)
+    {
+        static string F(FormulaText? formula) => formula is null ? "" : System.Text.RegularExpressions.Regex.Replace(formula.Text, @"\s+", " ").Trim();
+        var set = rule.Set.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + F(p.Value));
+        return string.Join("\u0001", new[] { rule.On.Text.Trim(), rule.Table, rule.Action.ToString(), rule.Action == RuleAction.Insert ? "" : F(rule.Key), F(rule.When) }.Concat(set));
     }
 
     internal static string SectionOf(string path)
@@ -114,13 +169,24 @@ public static class DesignReview
     }
 
     /// <summary>The review request's user message: the brief, the design and the preview with the engine's findings.</summary>
-    public static string ReviewMessage(string briefText, string designJson, DesignPreviewReport preview, IReadOnlyList<DesignFinding> engineFindings, int round)
+    /// <remarks>
+    /// The design goes in compact JSON (no indentation): the reviewer reads it as data,
+    /// and compact JSON is 31-39 % fewer characters than the indented JSON it used to get (three example designs).
+    /// </remarks>
+    public static string ReviewMessage(string briefText, string designJson, DesignPreviewReport preview, IReadOnlyList<DesignFinding> engineFindings, int round,
+        IReadOnlyList<DesignRangeFix>? fixes = null)
     {
         var text = new StringBuilder();
         text.AppendLine(briefText.Trim()).AppendLine();
         if (round > 1) text.AppendLine("This is the second review, after the stages that owned the first review's blocking findings were revised.").AppendLine();
         text.AppendLine("# The design (plant-design JSON)").AppendLine();
-        text.AppendLine(designJson).AppendLine();
+        text.AppendLine(Compact(designJson)).AppendLine();
+        if (fixes is { Count: > 0 })
+        {
+            text.AppendLine("# Fixes the service applied before this review (deterministic, from the preview)").AppendLine();
+            text.AppendLine("Tags that left their declared range by a small margin were repaired in code: the range widened to the observed values (a range is the instrument's span), or the formula clamped at a physical limit (0, or 100 for %). The design and preview above already include them; judge whether each still reads as a real instrument.");
+            text.AppendLine(new JsonArray(fixes.Select(f => (JsonNode)f.ToJson()).ToArray()).ToJsonString()).AppendLine();
+        }
         text.AppendLine("# Preview of a run from the start of the history to 24 hours after now").AppendLine();
         text.AppendLine(preview.Summary()).AppendLine();
         text.AppendLine("# Problems the engine found in the preview (always blocking)").AppendLine();
@@ -147,6 +213,12 @@ public static class DesignReview
         return (verdict, Text(input["summary"]), findings);
     }
 
+    private static string Compact(string json)
+    {
+        try { return JsonNode.Parse(json)?.ToJsonString() ?? json; }
+        catch (JsonException) { return json; }
+    }
+
     private static string Shorten(string text) => text.Length <= MaxTextLength ? text : text[..MaxTextLength];
 
     /// <summary>
@@ -162,10 +234,16 @@ public static class DesignReview
         string note = "";
         for (int attempt = 1; attempt <= 2; attempt++)
         {
-            var messages = new List<MessageParam> { DesignPipeline.UserText(message + note) };
+            // The message is not a cache breakpoint: a retry is rare, and writing the cache costs
+            // a quarter more than plain input (the first live run after caching paid 36k tokens
+            // of cache writes for a review that was never retried). The system prompt is marked
+            // but is below the cache minimum, so it costs nothing extra.
+            var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = message });
+            if (note.Length > 0) content.Add(new JsonObject { ["type"] = "text", ["text"] = note.Trim() });
+            var messages = new List<MessageParam> { DesignPipeline.ToParam(new JsonObject { ["role"] = "user", ["content"] = content }) };
             var reply = await model.CreateMessage(new GageMessageRequest(messages, MaxTokens)
             {
-                System = DesignPrompts.ReviewSystem(), Tools = [tool], ToolChoice = GageToolChoice.Tool(DesignPrompts.ReviewToolName)
+                System = DesignPrompts.ReviewSystem(), CacheSystem = true, Tools = [tool], ToolChoice = GageToolChoice.Tool(DesignPrompts.ReviewToolName)
             }, stop);
             calls++;
             usage = usage.Add(DesignPipeline.UsageOf(reply));

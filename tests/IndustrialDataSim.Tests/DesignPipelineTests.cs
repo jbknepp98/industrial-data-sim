@@ -534,6 +534,245 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.True(result.IsError);
     }
 
+    // ---------------- hardening between phases 9 and 10 ----------------
+
+    /// <summary>A steel signal on EAF1 that rests at <paramref name="idle"/> and runs at <paramref name="running"/>, with gaussian noise.</summary>
+    private static JsonObject TestSignal(string tag, string unit, double idle, double running, double noise, double min, double max) => new()
+    {
+        ["tag"] = tag, ["asset"] = "EAF1", ["name"] = tag, ["unit"] = unit, ["type"] = "number", ["sample"] = "1m",
+        ["formula"] = FormattableString.Invariant($"self.category == 'running' ? {running} : {idle}"),
+        ["noise"] = new JsonObject { ["kind"] = "gaussian", ["amount"] = noise }, ["range"] = new JsonArray(min, max)
+    };
+
+    private static (PlantDesign Design, DesignPreviewReport Preview, JsonObject Steel) SteelWith(params JsonObject[] signals)
+    {
+        var steel = DesignFixtures.Json("steel-melt-cast-roll");
+        foreach (var signal in signals) steel["signals"]!.AsArray().Add(signal);
+        var design = DesignFixtures.Load(steel);
+        return (design, DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor.AddDays(-25))), steel);
+    }
+
+    [Fact]
+    public void SmallRangeExcursionsAreRepairedInCodeAndLargeOnesAreLeftToTheModel()
+    {
+        var (design, preview, steel) = SteelWith(
+            TestSignal("Melt.EAF1.SprayFlowM3h", "m3/h", 20, 50, 0.6, 21, 100),     // dips just under 21: widen to 15
+            TestSignal("Melt.EAF1.CoolingFlowM3h", "m3/h", 0, 50, 0.6, 0, 100),     // noise under 0 at rest: clamp at 0
+            TestSignal("Melt.EAF1.ValveOpenPct", "%", 0, 99.6, 0.6, 0, 100),        // past 0 and 100: clamp both, never widen
+            TestSignal("Melt.EAF1.HoodTempC", "degC", 28, 60, 2, 25, 130),          // degC may go below 0: widen only
+            TestSignal("Melt.EAF1.LanceFlowM3h", "m3/h", 0, 50, 0.6, 20, 100));     // rests 20 below its minimum (25 % of span): a finding
+        Assert.Equal(5, preview.OutOfRange.Count(t => t.Tag.StartsWith("Melt.EAF1.", StringComparison.Ordinal) && t.Tag != "Melt.EAF1.PowerMW"));
+        var fixes = DesignRangeRepair.Plan(design, preview, steel["signals"]!.AsArray()).ToDictionary(f => f.Tag);
+
+        var spray = fixes["Melt.EAF1.SprayFlowM3h"];
+        Assert.Equal(DesignRangeFix.Widened, spray.Kind);
+        Assert.Equal((15d, 100d), (spray.ToMinimum, spray.ToMaximum));
+        Assert.Null(spray.ToFormula);
+        Assert.Contains("instrument's span", spray.Reason);
+
+        var cooling = fixes["Melt.EAF1.CoolingFlowM3h"];
+        Assert.Equal(DesignRangeFix.Clamped, cooling.Kind);
+        Assert.Equal((0d, 100d), (cooling.ToMinimum, cooling.ToMaximum)); // never below 0
+        Assert.Equal("max((self.category == 'running' ? 50 : 0) + noise(0.6), 0)", cooling.ToFormula);
+
+        var valve = fixes["Melt.EAF1.ValveOpenPct"];
+        Assert.Equal((0d, 100d), (valve.ToMinimum, valve.ToMaximum)); // % stays 0-100
+        Assert.StartsWith("clamp(", valve.ToFormula);
+        Assert.EndsWith(", 0, 100)", valve.ToFormula);
+
+        var hood = fixes["Melt.EAF1.HoodTempC"];
+        Assert.Equal(DesignRangeFix.Widened, hood.Kind);
+        Assert.True(hood.ToMinimum < 25 && hood.ToMinimum % 5 == 0, hood.ToMinimum.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        Assert.False(fixes.ContainsKey("Melt.EAF1.LanceFlowM3h")); // a modelling error stays a finding
+
+        // Applied: the fixed tags are inside their ranges in a new preview; the large one is still out.
+        var signalsStage = new JsonObject { ["signals"] = steel["signals"]!.DeepClone() };
+        steel["signals"] = DesignRangeRepair.Apply(signalsStage, fixes.Values)["signals"]!.DeepClone();
+        Assert.Null(steel["signals"]!.AsArray().Single(s => s!["tag"]!.GetValue<string>() == "Melt.EAF1.CoolingFlowM3h")!["noise"]); // moved inside the clamp
+        var repaired = DesignFixtures.Load(steel);
+        var after = DesignPreview.Build(DesignEngine.Run(repaired, DesignFixtures.Anchor.AddDays(-25)));
+        Assert.Equal(["Melt.EAF1.LanceFlowM3h"], after.OutOfRange.Select(t => t.Tag).Where(t => t != "Melt.EAF1.PowerMW"));
+        var finding = Assert.Single(DesignReview.EngineFindings(repaired, after), f => f.Problem.Contains("LanceFlowM3h"));
+        Assert.True(finding.IsBlocking);
+    }
+
+    [Fact]
+    public async Task TheReviewSeesTheDesignWithItsRangeFixesAndNoRevisionIsNeeded()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, _, _) =>
+            {
+                if (tool != "submit_signals") return null;
+                var signals = SteelStages()[tool];
+                signals["signals"]!.AsArray().Add(TestSignal("Melt.EAF1.CoolingFlowM3h", "m3/h", 0, 50, 0.6, 0, 100));
+                return Submit(tool, signals);
+            }
+        };
+        var store = new InMemoryDesignStore();
+        var events = new List<DesignProgress>();
+        var outcome = await Pipeline(model, store).RunAsync(SteelRequest(), events.Add);
+
+        Assert.Equal(DesignStatus.Ready, outcome.Status);
+        var review = Assert.Single(outcome.Reviews); // repaired in code: no revision round
+        Assert.Equal(DesignReviewResult.Pass, review.Verdict);
+        var fix = Assert.Single(review.Fixes);
+        Assert.Equal("Melt.EAF1.CoolingFlowM3h", fix.Tag);
+        // Preview, design and review input agree: the tag is in range in the preview the review read.
+        Assert.Empty(outcome.Preview!.OutOfRange);
+        var tag = JsonNode.Parse(outcome.DesignJson!)!["signals"]!.AsArray().Single(s => s!["tag"]!.GetValue<string>() == fix.Tag)!;
+        Assert.Equal(fix.ToFormula, tag["formula"]!.GetValue<string>());
+        var reviewText = FirstText(model.Requests.Single(r => r.ToolChoice!.ToolName == DesignPrompts.ReviewToolName));
+        Assert.Contains("# Fixes the service applied before this review", reviewText);
+        Assert.Contains("Melt.EAF1.CoolingFlowM3h", reviewText.Split("# Fixes the service applied")[1]);
+        Assert.Contains("0 left their range", reviewText);
+        // Stored: an amended signals row with the fixes, and the review's findings_json lists them.
+        var record = store.Get(outcome.DesignId)!;
+        var amended = record.Stages.Single(s => s.Stage == "signals" && s.InputJson!.Contains("range_repair"));
+        Assert.Equal("amended", JsonNode.Parse(amended.InputJson!)!["mode"]!.GetValue<string>());
+        Assert.Contains("max((", amended.OutputJson);
+        Assert.Contains("\"fixes\":[{", record.Reviews[0].FindingsJson);
+        Assert.Contains(events, e => e.Stage == "signals" && e.Status == "amended");
+        // A resume from this design carries the repaired signals stage.
+        Assert.Equal(record.DesignJson, outcome.DesignJson);
+    }
+
+    [Fact]
+    public void IdenticalRulesAndRowsWrittenTwiceAreBlockingFindingsForTheOwningStage()
+    {
+        var steel = DesignFixtures.Json("steel-melt-cast-roll");
+        var rules = steel["rules"]!.AsArray();
+        // The live data hall's defect: a second rule identical to the first except its id (and key).
+        var copy = rules[0]!.DeepClone().AsObject();
+        copy["id"] = "heat_tapped_again";
+        copy["key"] = "id('HT')";
+        rules.Add(copy);
+        var design = DesignFixtures.Load(steel);
+        var preview = DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor.AddDays(-25)));
+        var findings = DesignReview.EngineFindings(design, preview);
+        var duplicate = Assert.Single(findings, f => f.Path == $"$.rules[{rules.Count - 1}]");
+        Assert.True(duplicate.IsBlocking);
+        Assert.Equal("engine", duplicate.Source);
+        Assert.Contains("repeats rule heat_tapped", duplicate.Problem);
+        Assert.Contains(preview.Duplicates, d => d.Kind == DesignPreviewDuplicate.SameRow && d.Table == "heats" && d.Count > 0);
+        Assert.Contains("Duplicate rows (same_row): heats", preview.Summary());
+        // Sent to the stage that owns the rule: tables for its own rules, stories for rules it appended.
+        Assert.Equal("tables", DesignStages.OwnerOfPath(duplicate.Path!, rules.Count)!.Id);
+        Assert.Equal("stories", DesignStages.OwnerOfPath(duplicate.Path!, rules.Count - 1)!.Id);
+    }
+
+    [Fact]
+    public void OneEventWritingTheSameKeyTwiceIsAFindingFromThePreview()
+    {
+        var steel = DesignFixtures.Json("steel-melt-cast-roll");
+        var rules = steel["rules"]!.AsArray();
+        // A second rule that updates the row the first one just inserted, on the same event.
+        rules.Add(new JsonObject
+        {
+            ["id"] = "heat_grade_again", ["on"] = rules[0]!["on"]!.DeepClone(), ["table"] = "heats", ["action"] = "update", ["key"] = "event.lot",
+            ["set"] = new JsonObject { ["grade"] = "'ASTM A36'" }
+        });
+        var design = DesignFixtures.Load(steel);
+        var preview = DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor.AddDays(-25)));
+        var duplicate = Assert.Single(preview.Duplicates);
+        Assert.Equal(DesignPreviewDuplicate.SameKey, duplicate.Kind);
+        Assert.Equal(["heat_grade_again", "heat_tapped"], duplicate.Rules);
+        var finding = Assert.Single(DesignReview.EngineFindings(design, preview), f => f.Section == "rules");
+        Assert.Equal($"$.rules[{rules.Count - 1}]", finding.Path);
+        Assert.True(finding.IsBlocking);
+    }
+
+    [Fact]
+    public void TheThreeExampleDesignsHaveNoEngineFindingsAndNothingToRepair()
+    {
+        foreach (var name in DesignFixtures.Names)
+        {
+            var json = DesignFixtures.Json(name);
+            var design = DesignFixtures.Load(json);
+            var preview = DesignPreview.Build(DesignEngine.Run(design, DesignFixtures.Anchor));
+            Assert.Empty(preview.Duplicates);
+            Assert.Empty(DesignReview.EngineFindings(design, preview));
+            Assert.Empty(DesignRangeRepair.Plan(design, preview, json["signals"]!.AsArray()));
+        }
+    }
+
+    [Fact]
+    public async Task StageCallsMarkTheSystemPromptAndStablePrefixForThePromptCache()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, n, _) =>
+            {
+                if (tool != "submit_assets" || n != 1) return null;
+                var broken = SteelStages()[tool];
+                broken["assets"]![0]!["area"] = "nowhere";
+                return Submit(tool, broken);
+            }
+        };
+        await Pipeline(model, new InMemoryDesignStore()).RunAsync(SteelRequest());
+        static JsonArray Content(MessageParam m) => JsonNode.Parse(JsonSerializer.Serialize(m))!["content"]!.AsArray();
+        static bool Marked(JsonArray content) => content[^1]!["cache_control"]?["type"]?.GetValue<string>() == "ephemeral";
+        Assert.All(model.Requests, r => Assert.True(r.CacheSystem));
+        var assets = model.Requests.Where(r => r.ToolChoice!.ToolName == "submit_assets").ToList();
+        Assert.True(Marked(Content(assets[0].Messages[0])));
+        // The repair: the first message and the newest (the errors) are breakpoints; the assistant's attempt is not.
+        Assert.Equal(3, assets[1].Messages.Count);
+        Assert.True(Marked(Content(assets[1].Messages[0])));
+        Assert.False(Marked(Content(assets[1].Messages[1])));
+        Assert.True(Marked(Content(assets[1].Messages[2])));
+        // The review: compact design JSON, not a cache breakpoint (a retry is rare; a cache write costs more).
+        var review = model.Requests.Single(r => r.ToolChoice!.ToolName == DesignPrompts.ReviewToolName);
+        Assert.False(Marked(Content(review.Messages[0])));
+        Assert.DoesNotContain("\n  \"", FirstText(review));
+    }
+
+    [Fact]
+    public async Task AFailedDesignIsNotResumedOrRedoneUntilTheUserAnswers()
+    {
+        int step = 0;
+        bool failSignals = true;
+        var toolResults = new List<JsonObject>();
+        Guid? failedId = null;
+        var designs = new InMemoryDesignStore();
+        var model = new StageModel
+        {
+            Override = (tool, _, _) => tool == "submit_signals" && failSignals ? throw new RuntimeFailure("gage.throttled", "Pulse's Gage policy throttled the request.") : null,
+            Interview = request =>
+            {
+                step++;
+                var last = JsonNode.Parse(JsonSerializer.Serialize(request.Messages[^1]))!["content"]!.AsArray().OfType<JsonObject>().ToList();
+                if (last.FirstOrDefault(b => b["type"]!.GetValue<string>() == "tool_result") is { } result)
+                    toolResults.Add(JsonNode.Parse(result["content"]!.GetValue<string>())!.AsObject());
+                object Input(string basedOn) => new { simulation = "PlanTestSteel", brief_notes = SteelNotes, based_on_design = basedOn, change_stages = Array.Empty<string>() };
+                switch (step)
+                {
+                    case 1: return Reply("tool_use", Call(InterviewTools.DesignPlant, JsonSerializer.SerializeToNode(Input(""))!));
+                    case 2:
+                        failedId = designs.ListAll().Single().Id;
+                        return Reply("tool_use", Call(InterviewTools.DesignPlant, JsonSerializer.SerializeToNode(Input(failedId.Value.ToString("D")))!)); // resume on its own
+                    case 3: return Reply("tool_use", Call(InterviewTools.DesignPlant, JsonSerializer.SerializeToNode(Input(""))!)); // start over on its own
+                    case 4: return Reply("end_turn", new JsonObject { ["type"] = "text", ["text"] = "The signals stage failed. Continue from it?" });
+                    case 5: return Reply("tool_use", Call(InterviewTools.DesignPlant, JsonSerializer.SerializeToNode(Input(failedId!.Value.ToString("D")))!));
+                    default: return Reply("end_turn", new JsonObject { ["type"] = "text", ["text"] = "Done." });
+                }
+            }
+        };
+        var session = InterviewSession.Start(Library(), model, new InMemoryInterviewStore(), new InterviewOptions { DesignTools = true }, () => Now, designs: designs);
+        await session.Send("Design a steel mini-mill.");
+
+        Assert.Equal(3, toolResults.Count); // the first turn: one failed design and two refused calls
+        Assert.Contains("ask whether to continue", toolResults[0]["hint"]!.GetValue<string>());
+        Assert.Equal("tool.resume_needs_user", toolResults[1]["errors"]![0]!["code"]!.GetValue<string>());
+        Assert.Equal("tool.redesign_needs_user", toolResults[2]["errors"]![0]!["code"]!.GetValue<string>());
+        Assert.Single(designs.ListAll()); // nothing ran for the refused calls
+
+        failSignals = false;
+        await session.Send("Yes, continue from where it stopped.");
+        Assert.True(toolResults[3]["designed"]!.GetValue<bool>(), toolResults[3].ToJsonString());
+        Assert.Equal(failedId, designs.Get(Guid.Parse(toolResults[3]["designId"]!.GetValue<string>()))!.Summary.BasedOn);
+    }
+
     // ---------------- live, through the Pulse Gage proxy ----------------
 
     private async Task<DesignOutcome> Live(string simulation, string notes)
@@ -549,7 +788,9 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
             new DesignRequest(Guid.NewGuid(), new DesignBrief(simulation, notes, null, []), resume),
             e => output.WriteLine($"{watch.Elapsed:mm\\:ss} {e.Event} {e.Stage} {e.Status} {e.Attempt}: {e.Text}"));
         output.WriteLine($"Design {outcome.DesignId} ({(postgres is null ? "memory" : "postgres")}): {outcome.Status} in {outcome.Elapsed.TotalMinutes:0.0} min; calls {JsonSerializer.Serialize(outcome.CallsByStage)}; repairs {outcome.Repairs}; " +
-            $"tokens in {outcome.Usage.InputTokens}, out {outcome.Usage.OutputTokens}");
+            $"tokens in {outcome.Usage.InputTokens} (uncached), cache read {outcome.Usage.CacheReadTokens}, cache write {outcome.Usage.CacheWriteTokens}, out {outcome.Usage.OutputTokens}");
+        foreach (var review in outcome.Reviews)
+            foreach (var fix in review.Fixes) output.WriteLine($"  range fix (round {review.Round}) {fix.Kind} {fix.Tag}: [{fix.FromMinimum}, {fix.FromMaximum}] -> [{fix.ToMinimum}, {fix.ToMaximum}]{(fix.ToFormula is null ? "" : " formula " + fix.ToFormula)}");
         if (outcome.Message is not null) output.WriteLine("Message: " + outcome.Message);
         foreach (var error in outcome.Errors.Take(20)) output.WriteLine($"  error {error.Code} {error.Path}: {error.Message}");
         foreach (var review in outcome.Reviews)

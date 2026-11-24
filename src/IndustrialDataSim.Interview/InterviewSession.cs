@@ -252,7 +252,8 @@ public sealed class InterviewSession
                 var toolUsage = InterviewUsage.None;
                 var context = new ToolContext(model, designs, Id, AttachmentsSoFar, emit, stop)
                 {
-                    AddUsage = (used, count) => { toolUsage = toolUsage.Add(used); calls += count; }
+                    AddUsage = (used, count) => { toolUsage = toolUsage.Add(used); calls += count; },
+                    UserMessages = UserMessageCount
                 };
                 foreach (var (toolId, name, input) in toolUses)
                 {

@@ -166,6 +166,7 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
             var review = await Review(run, designJson, 1);
             reviews.Add(review.Result);
             preview = review.Preview;
+            designJson = review.DesignJson; // with any range fixes
             var blocking = review.Result.Findings.Where(f => f.IsBlocking).ToList();
             if (blocking.Count > 0 && options.AllowRevision)
             {
@@ -184,6 +185,7 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
                     var second = await Review(run, designJson, 2);
                     reviews.Add(second.Result);
                     preview = second.Preview;
+                    designJson = second.DesignJson;
                 }
                 catch (StageFailure failure)
                 {
@@ -269,7 +271,7 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
         var messages = new List<JsonObject> { new() { ["role"] = "user", ["content"] = first } };
         var request = new GageMessageRequest([], stage.MaxTokens)
         {
-            System = DesignPrompts.StageSystem(stage, run.Example), Tools = [DesignPrompts.StageTool(stage)], ToolChoice = GageToolChoice.Tool(stage.ToolName)
+            System = DesignPrompts.StageSystem(stage, run.Example), CacheSystem = true, Tools = [DesignPrompts.StageTool(stage)], ToolChoice = GageToolChoice.Tool(stage.ToolName)
         };
         IReadOnlyList<ValidationError> lastErrors = carriedErrors;
         // Earlier-stage paths reported by any check of this stage so far: a repair may amend
@@ -292,7 +294,7 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
             Message reply;
             try
             {
-                reply = await model.CreateMessage(request with { Messages = messages.Select(ToParam).ToList() }, run.Stop);
+                reply = await model.CreateMessage(request with { Messages = WithCacheBreakpoints(messages) }, run.Stop);
             }
             catch (RuntimeFailure failure)
             {
@@ -563,29 +565,37 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
 
     // ---------------- review ----------------
 
-    /// <summary>Previews the complete design, runs the review call and stores the round.</summary>
-    private async Task<(DesignReviewResult Result, DesignPreviewReport Preview)> Review(Run run, string designJson, int round)
+    /// <summary>
+    /// Previews the complete design, repairs small range excursions in code
+    /// (<see cref="RepairRanges"/>), runs the review call on the repaired design and stores
+    /// the round. Returns the design as reviewed: the preview, the engine findings and the
+    /// review input all come from that one design.
+    /// </summary>
+    private async Task<(DesignReviewResult Result, DesignPreviewReport Preview, string DesignJson)> Review(Run run, string designJson, int round)
     {
         run.Emit(new("design.review", run.DesignId, null, 0, "started", round, round == 1 ? "Reviewing the design for realism…" : "Reviewing the revised design…"));
         var anchor = Anchor();
         var loaded = DesignLoader.Load(designJson, anchor);
         if (!loaded.IsValid)
             throw new StageFailure("review", "invalid", $"the assembled design does not load ({loaded.Errors[0].Code} at {loaded.Errors[0].Path}).", loaded.Errors);
-        DesignPreviewReport preview;
-        try
+        var design = loaded.Design!;
+        var preview = Preview(design, anchor);
+        var fixes = RepairRanges(run, ref design, ref preview, anchor);
+        if (fixes.Count > 0)
         {
-            preview = DesignPreview.Build(DesignEngine.Run(loaded.Design!, anchor.AddHours(options.PreviewHours)));
+            designJson = Assemble(run.Accepted, run.Request.Brief.Simulation).ToJsonString(Indented);
+            var now = clock();
+            store.AppendStage(run.DesignId, new(DesignStages.Signals.Id, now, now,
+                new JsonObject { ["mode"] = "amended", ["by"] = "range_repair", ["round"] = round, ["fixes"] = new JsonArray(fixes.Select(f => (JsonNode)f.ToJson()).ToArray()) }.ToJsonString(),
+                run.Accepted[DesignStages.Signals.Id].ToJsonString(), null, null));
+            run.Emit(new("design.stage", run.DesignId, DesignStages.Signals.Id, DesignStages.Signals.Number, "amended", 0,
+                $"Signals and quality: {fixes.Count} tag range{(fixes.Count == 1 ? "" : "s")} repaired from the preview."));
         }
-        catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException)
-        {
-            // The engine never throws for a valid design; this is reported, not hidden.
-            throw new StageFailure("review", "preview", "the preview run of the design failed inside the engine. The design is stored; report this as a simulator problem.", []);
-        }
-        var engine = DesignReview.EngineFindings(loaded.Design!, preview);
+        var engine = DesignReview.EngineFindings(design, preview);
         (string Verdict, string Summary, List<DesignFinding> Findings, InterviewUsage Usage, int Calls) answer;
         try
         {
-            answer = await DesignReview.Call(model, DesignReview.ReviewMessage(run.Request.Brief.Text(), designJson, preview, engine, round), run.Stop);
+            answer = await DesignReview.Call(model, DesignReview.ReviewMessage(run.Request.Brief.Text(), designJson, preview, engine, round, fixes), run.Stop);
         }
         catch (RuntimeFailure failure)
         {
@@ -597,11 +607,59 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
         run.Usage = run.Usage.Add(answer.Usage);
         var findings = engine.Concat(answer.Findings).ToList();
         string verdict = findings.Any(f => f.IsBlocking) ? DesignReviewResult.Revise : DesignReviewResult.Pass;
-        var result = new DesignReviewResult(round, verdict, answer.Verdict, answer.Summary, findings, answer.Usage);
+        var result = new DesignReviewResult(round, verdict, answer.Verdict, answer.Summary, findings, answer.Usage) { Fixes = fixes };
         store.AppendReview(run.DesignId, result.FindingsJson(), verdict, DesignReview.UsageJson(answer.Usage), clock());
         run.Emit(new("design.review", run.DesignId, null, 0, verdict, round,
             verdict == DesignReviewResult.Pass ? "The review passed the design." : $"The review found {findings.Count(f => f.IsBlocking)} blocking problem(s)."));
-        return (result, preview);
+        return (result, preview, designJson);
+    }
+
+    /// <summary>The engine run the review reads: from the plant start to <see cref="DesignPipelineOptions.PreviewHours"/> after now.</summary>
+    private DesignPreviewReport Preview(PlantDesign design, DateTimeOffset anchor)
+    {
+        try
+        {
+            return DesignPreview.Build(DesignEngine.Run(design, anchor.AddHours(options.PreviewHours)));
+        }
+        catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException)
+        {
+            // The engine never throws for a valid design; this is reported, not hidden.
+            throw new StageFailure("review", "preview", "the preview run of the design failed inside the engine. The design is stored; report this as a simulator problem.", []);
+        }
+    }
+
+    /// <summary>
+    /// Applies <see cref="DesignRangeRepair"/> to the signals stage and keeps only fixes that
+    /// work: the repaired design must load, and after a new preview each fixed tag must be
+    /// inside its range (a story offset or symptom can still carry it out; that stays a
+    /// finding). At most three more previews. On return <paramref name="design"/> and
+    /// <paramref name="preview"/> are of the design as kept, and <c>run.Accepted</c> holds
+    /// the repaired signals stage when any fix was kept.
+    /// </summary>
+    private List<DesignRangeFix> RepairRanges(Run run, ref PlantDesign design, ref DesignPreviewReport preview, DateTimeOffset anchor)
+    {
+        if (run.Accepted.GetValueOrDefault(DesignStages.Signals.Id) is not { } signals || signals["signals"] is not JsonArray signalsJson) return [];
+        var fixes = DesignRangeRepair.Plan(design, preview, signalsJson).ToList();
+        for (int pass = 0; pass < 3 && fixes.Count > 0; pass++)
+        {
+            var candidate = new Dictionary<string, JsonObject>(run.Accepted, StringComparer.Ordinal) { [DesignStages.Signals.Id] = DesignRangeRepair.Apply(signals, fixes) };
+            var loaded = DesignLoader.Load(Assemble(candidate, run.Request.Brief.Simulation).ToJsonString(), anchor);
+            if (!loaded.IsValid)
+            {
+                // A clamp that does not load (a unit the formula cannot clamp, a budget) is dropped; the tag stays a finding.
+                var broken = fixes.Where(f => loaded.Errors.Any(e => e.Path == f.Path || e.Path.StartsWith(f.Path + ".", StringComparison.Ordinal))).ToList();
+                fixes = broken.Count > 0 && broken.Count < fixes.Count ? fixes.Except(broken).ToList() : [];
+                continue;
+            }
+            var repaired = Preview(loaded.Design!, anchor);
+            var still = fixes.Where(f => repaired.OutOfRange.Any(t => t.Tag == f.Tag)).ToList();
+            if (still.Count > 0) { fixes = fixes.Except(still).ToList(); continue; }
+            run.Accepted[DesignStages.Signals.Id] = candidate[DesignStages.Signals.Id];
+            design = loaded.Design!;
+            preview = repaired;
+            return fixes;
+        }
+        return [];
     }
 
     // ---------------- messages ----------------
@@ -753,7 +811,31 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
 
     private static JsonObject TextBlock(string text) => new() { ["type"] = "text", ["text"] = text };
 
-    private static MessageParam ToParam(JsonObject message) => JsonSerializer.Deserialize<MessageParam>(message.ToJsonString())!;
+    internal static MessageParam ToParam(JsonObject message) => JsonSerializer.Deserialize<MessageParam>(message.ToJsonString())!;
+
+    private static JsonObject Ephemeral() => new() { ["type"] = "ephemeral" };
+
+    /// <summary>
+    /// The stage conversation as sent, with prompt-cache breakpoints (Pulse's Gage proxy
+    /// passes cache_control through; measured November 23, 2026). The request marks the
+    /// system prompt; here the last block of the first message (brief, accepted earlier
+    /// stages, the task) and of the newest user message (the errors of the last attempt)
+    /// are marked. A repair then reads everything before its errors from the cache: the
+    /// system prompt, the first message, and its own earlier attempts, which it used to
+    /// pay for in full on every call. Three breakpoints, within the API's four. The
+    /// cache lives five minutes; a stage call takes one to four, so a repair finds it.
+    /// </summary>
+    internal static List<MessageParam> WithCacheBreakpoints(IReadOnlyList<JsonObject> messages)
+    {
+        var marked = messages.Select(m => m.DeepClone().AsObject()).ToList();
+        void Mark(JsonObject message)
+        {
+            if (message["content"] is JsonArray content && content.Count > 0 && content[^1] is JsonObject last) last["cache_control"] = Ephemeral();
+        }
+        if (marked.Count > 0) Mark(marked[0]);
+        if (marked.Count > 1 && marked[^1]["role"]?.GetValue<string>() == "user") Mark(marked[^1]);
+        return marked.Select(ToParam).ToList();
+    }
 
     internal static MessageParam UserText(string text) => ToParam(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(TextBlock(text)) });
 

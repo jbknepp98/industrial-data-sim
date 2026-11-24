@@ -1246,18 +1246,21 @@ anything else is `design_pipeline.invalid_amendment`. An accepted amendment is s
 as a new row of the earlier stage (`input_json.mode` `amended`), so a resume uses it.
 The second live steel run failed on exactly such an error before amendments existed.
 
-Engine findings also cover two cases the first live steel run showed: a story event
+Engine findings also cover three cases live runs showed: a story event
 (shift, hidden cause, red herring) on a tag that left its range is a finding for the
 stories stage too (its offset applies in every state), and a continuous area that ran
 under 15% of the time, or any area fed by a stock buffer with no producer that ran dry,
-is a finding for the assets stage (a flow that cannot run).
+is a finding for the assets stage (a flow that cannot run); and duplicate rows (see
+[Duplicate rows](#duplicate-rows)).
 
 ### Realism review (`DesignReview`)
 
 The complete design is loaded in full and run by the 3.0 engine from the start of its
-history to 24 hours after now (`DesignPreview`). Code turns the preview into **engine
-findings**, always blocking: every tag whose checked samples left its range, and every
-run-time issue (rule errors, formula failures) at its path. Then one call with the same
+history to 24 hours after now (`DesignPreview`). Small range excursions are first
+repaired in code ([Range repair](#range-repair)) and the review reads the repaired
+design. Code turns the preview into **engine findings**, always blocking: every tag
+whose checked samples still left its range, every run-time issue (rule errors, formula
+failures) at its path, and duplicate rows. Then one call with the same
 model (owner decision D1), forced `submit_review { verdict: pass | revise, summary,
 findings: [{ severity: blocking | minor, section, path, problem, fix }] }`, judges the
 design against the rubric: equipment and process sequence real for the industry;
@@ -1274,14 +1277,83 @@ valid (repaired otherwise). A second review follows; its findings are shown what
 verdict. If the revision fails, the design as first reviewed is kept (it was valid) and
 the notes say so.
 
+### Range repair
+
+Six live designs (phases 8 and 9) ended their second review with tags just outside
+their declared ranges (noise on a tag that rests at 0, a story offset that took a
+temperature a few degrees under the minimum), and prompt guidance did not stop it.
+`DesignRangeRepair` now fixes small excursions deterministically, before the review,
+on every round:
+
+- Per out-of-range number tag, a side is repairable when the preview's raw value passed
+  that bound by at most **15 % of the declared span** (`MaxExcursionShare`). A larger
+  excursion is a modelling error (a bath temperature formula that gives 0 when idle while
+  the range starts at 1480, a story offset several times the tag's normal swing) and
+  stays a blocking finding for the model, as before.
+- **Physical limits stay physical.** A range whose minimum is at or above 0 is never
+  widened below 0 (`degC` and `degF` excepted), and a `%` tag never past 0-100.
+- Within those limits the range is **widened** to the observed extreme plus 2 % of the
+  span, rounded outward to a round step (1, 2 or 5 times a power of ten, near 5 % of the
+  span). A range is the instrument's span; the tag's values do not change.
+- When the value passed a physical limit, the formula is **clamped** there instead:
+  `max((<formula>) + noise(a), 0)`, `min(..., 100)` or `clamp(..., 0, 100)`, with the
+  signal's `noise` moved inside the clamp (gaussian as `noise(a)`, uniform as
+  `uniform(-a, a)`) and removed from the signal. At the limit the tag reads what a real
+  instrument reads (a flow meter's low-flow cutoff, a valve fully open).
+- The repaired design must load and, in a new preview, every fixed tag must be inside
+  its range; a fix that fails either test is dropped (a story offset or symptom acts
+  after the formula and can still carry the tag out) and its tag stays a finding for the
+  signals and stories stages. At most three extra previews.
+
+Kept fixes replace the signals stage's accepted output and are stored as a signals row
+with `input_json` `{ mode: amended, by: range_repair, round, fixes }` (so a resume or a
+change uses them), emitted as a `design.stage` event with status `amended`, listed in the
+review message under "Fixes the service applied before this review" and in the review's
+`findings_json.fixes`, and returned by `design_plant` as `rangeFixes`. The preview the
+review reads, its engine findings and the design returned are all of the repaired design.
+
+A static bound check at signals-stage validation (noise plus story offsets against the
+range) was considered and not built: formulas are arbitrary, so a static bound is either
+loose or wrong, while the preview is exact and takes seconds.
+
+### Duplicate rows
+
+A live data hall wrote every CRAH reading twice from two identical rules, and the
+reviewer called it minor. Duplicates are now blocking engine findings, sent to the stage
+that owns the later rule (tables, or stories for the rules it appended):
+
+- a rule identical to an earlier one: same event, table, action, condition and columns
+  (formula whitespace ignored; for an insert the key formula too, since two `id()` keys
+  still give two copies of one row);
+- from the preview, an event that wrote the same key of a table twice, or two rules that
+  inserted identical rows for one event (`DesignPreviewReport.Duplicates`).
+
+### Prompt caching
+
+Pulse's Gage proxy passes Anthropic prompt caching through (live probe
+`GageClientTests.LiveProbeOfPromptCaching`, November 23, 2026: a 12,290-token system
+prompt sent twice was written to the cache by the first call and read by the second;
+the same for a marked message block). `GageMessageRequest.CacheSystem` sends the system
+prompt as one text block with `cache_control: ephemeral`; message blocks are marked in
+the message JSON. Stage calls mark the system prompt, the last block of the first
+message (brief, accepted earlier stages, task) and the last block of the newest user
+message (the errors of a repair), so a repair reads its system prompt, first message and
+earlier attempts from the cache (billed at a tenth) instead of paying for them again. The
+review marks only its system prompt (its message is not a breakpoint: a retry is rare and
+a cache write costs a quarter more than plain input) and sends the design as compact JSON (31-39 % fewer characters than the indented JSON it sent before, for the three example designs).
+A stage call takes one to four minutes, inside the cache's five-minute life. Stages do
+not share a cached prefix with each other: each has its own tool and system prompt, and
+the cache prefix starts with the tools. `usage_json` keeps `inputTokens` (uncached),
+`cacheReadTokens` and `cacheWriteTokens` separately.
+
 ### Storage, progress and resume
 
 Every call is a `flowsim_design_stages` row as it happens: `input_json` `{ mode: fresh |
-revise | repair | kept, maxTokens, example, attachments: [ids], findings, repairing }`
+revise | repair | kept | amended, maxTokens, example, attachments: [ids], findings, repairing }`
 (the prompt is not copied; it is rebuilt from the stages), `output_json` the stage's
 sections (null when the reply was cut off or the call failed), `errors_json` null for an
 accepted output, else the errors, and `usage_json`. Each review round is a
-`flowsim_design_reviews` row with `findings_json` `{ summary, reviewerVerdict, findings }`.
+`flowsim_design_reviews` row with `findings_json` `{ summary, reviewerVerdict, findings, fixes }`.
 Statuses: `drafting` while the stages run, `reviewing` with the complete design,
 `ready`, or `failed` with the stages accepted so far as the design JSON and the reason in
 `notes`.
@@ -1292,7 +1364,7 @@ stopped. From a finished one, with notes, the stages named (all by default) are 
 with the notes as a finding; without notes it is re-checked and re-reviewed.
 
 Progress events (`DesignProgress`): `design.stage` (`started`, `repairing`, `accepted`,
-`kept`, `failed`), `design.review` (`started`, `pass`, `revise`, `failed`) and
+`amended` (range repair), `kept`, `failed`), `design.review` (`started`, `pass`, `revise`, `failed`) and
 `design.done` (`ready`, `failed`), each with the design id, stage, attempt and a sentence.
 
 ### The interview tool
@@ -1307,8 +1379,17 @@ every file attached in the interview. On success the design becomes the draft
 (`DraftModelJson`, told apart from a 2.0 model by `kind: "plant-design"`), the preview
 is cleared, and `Needs.design` records `{ id, version, status, verdict }`; the result
 lists areas, assets, tables, tag count, stories with their audience links, the review's
-verdict and findings and the token use. On failure the result names the stage and its
-errors, and the design id to resume with. `preview_plant` previews a design draft with
+verdict and findings, the range fixes and the token use. On failure the result names
+the stage and its errors and the design id, and tells the model to ask the user before
+continuing.
+
+**Resuming is the user's choice.** In phase 9 the interviewer twice resumed a failed
+design on its own. Now, after a `design_plant` run failed, the interview records the
+design id with the number of messages the user had typed (`Needs.failedDesigns`), and
+any further `design_plant` call before the user types another message is refused:
+`tool.resume_needs_user` when `based_on_design` names the failed design,
+`tool.redesign_needs_user` for any other call. A design that failed in an earlier user
+turn or outside this interview does not block. `preview_plant` previews a design draft with
 the 3.0 engine. The pipeline's model calls count in the turn's calls and tokens; their
 usage is stored on a `tool_model_calls` notice row. The page relays progress as
 `design_progress` events with a `data` object.
@@ -1339,6 +1420,18 @@ PDU_A1-B2, CH1-2, CRAH01-04, GEN1; bms_alarms, epms_demand, change_tickets,
 incident_tickets) and the remaining blocking findings were engine-level (ranges, runtime
 issues). Prompt changes after the runs (example choice, flow and range guidance, units,
 integral windows, fallbacks for history reads) are not yet measured live.
+
+After the hardening between phases 9 and 10 (range repair, duplicate check, resume
+guard, prompt caching; `docs/11232026_any-plant-design-engine/phase-9b-hardening.md`),
+one live data hall run with the same brief: ready in 18.0 minutes, 11 stage calls and
+one review, 0.48 M total input (289 uncached, 209,692 cache reads, 272,341 cache
+writes; about 0.36 M at cache prices) and 89k output, against 0.66-1.07 M and 29-41
+minutes before. Its review had no engine finding (no tag out of range, no run-time
+issue, no duplicate), but four blocking reviewer findings (PUE 5.33 from an IT load tag
+that sums only three PDUs, standby chiller supply temperature, a story naming a table
+the design does not have); the revision then failed at the stories stage (the
+missing-table finding was routed there and that stage cannot add tables), so the design
+as first reviewed was kept with the verdict `revise`.
 
 ## 3.0: the interview and page (phase 9)
 
@@ -1748,8 +1841,12 @@ most once a minute by default), raw minimum, maximum and mean and its values on 
 grid; utilization and planned and unplanned downtime per area; buffer extremes; KPI
 values at the run's end (`rows`, `timeIn`, `produced`, `consumed`, `meanRepair`,
 `mean`, `integral` over the run); the story moments; and every run-time issue.
-`Summary()` is a plain-text, industry-neutral summary. For the three proving designs
-it reports no tag out of range and no issue (`DesignFixtureTests`).
+It also lists duplicate rows (`Duplicates`, from the rule writes): an event that wrote
+the same key of a table twice (`same_key`), or two rules that inserted rows identical
+apart from the key for one event (`same_row`, columns holding the row's own key left
+out). `Summary()` is a plain-text, industry-neutral summary. For the three proving
+designs it reports no tag out of range, no issue and no duplicate (`DesignFixtureTests`,
+`DesignPipelineTests`).
 
 ### Snapshots
 

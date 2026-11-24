@@ -465,8 +465,11 @@ design does before anyone approves it: every core and domain table with its row,
 insert and update counts and example rows; every tag on an hourly grid with its raw
 minimum, maximum and mean and how many checked samples (every sample, at most once a
 minute) left the range; utilization and planned and unplanned downtime per area;
-buffer extremes; each KPI at the run's end; the story moments; and run-time issues
-(rule errors, formulas that failed). Its words come from the design only.
+buffer extremes; each KPI at the run's end; the story moments; run-time issues
+(rule errors, formulas that failed); and duplicate rows (`Duplicates`): an event that
+wrote the same key of a table twice (`same_key`), or different rules that inserted rows
+identical apart from the key for one event (`same_row`). Its words come from the design
+only.
 
 ## Formulas
 

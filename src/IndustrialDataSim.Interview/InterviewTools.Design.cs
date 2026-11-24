@@ -150,6 +150,7 @@ public sealed partial class InterviewTools
                 return Failure([new("tool.unknown_design", "$.based_on_design", "No saved design has this id. Use the id an earlier design_plant result gave, or an empty string for a new design.")]);
             basedOn = parsed;
         }
+        if (RefuseWithoutTheUser(state, basedOn, context) is { } refused) return refused;
 
         var brief = new DesignBrief(simulation, notes, state.Needs["audience"]?.DeepClone() as JsonObject, context.Attachments());
         var pipeline = new DesignPipeline(context.Model, context.Designs!, clock);
@@ -171,8 +172,11 @@ public sealed partial class InterviewTools
         };
         if (outcome.Status != DesignStatus.Ready)
         {
+            // Remember the turn it failed in: another design_plant before the user answers is refused.
+            if (state.Needs[FailedDesignsKey] is not JsonObject failures) state.Needs[FailedDesignsKey] = failures = new JsonObject();
+            failures[outcome.DesignId.ToString("D")] = context.UserMessages;
             var failed = Failure(outcome.Errors.Count > 0 ? outcome.Errors : [new("design_pipeline.failed", "$", outcome.Message ?? "The design pipeline failed.")],
-                $"{outcome.Message} Design id {outcome.DesignId:D} keeps the stages done so far: to continue, call design_plant again with based_on_design set to it. Tell the user plainly which stage failed and why.");
+                $"{outcome.Message} Design id {outcome.DesignId:D} keeps the stages done so far. Tell the user plainly which stage failed and why, and ask whether to continue from it; only after the user answers yes, call design_plant with based_on_design set to it (a second design_plant call in this turn is refused).");
             return failed with { NeedsChanged = true };
         }
 
@@ -195,9 +199,38 @@ public sealed partial class InterviewTools
                 ["findings"] = new JsonArray(review.Findings.Take(MaxListedFindings).Select(f => (JsonNode)f.ToJson()).ToArray())
             },
             ["usage"] = usage,
+            ["rangeFixes"] = new JsonArray(outcome.Reviews.SelectMany(r => r.Fixes).Select(f => (JsonNode)new JsonObject
+            {
+                ["tag"] = f.Tag, ["kind"] = f.Kind, ["fromRange"] = new JsonArray(f.FromMinimum, f.FromMaximum), ["toRange"] = new JsonArray(f.ToMinimum, f.ToMaximum)
+            }).ToArray()),
             ["next"] = "Summarize the design in plain words and the review's findings honestly (what the reviewer still flags, if anything). Then call preview_plant so the user can see the numbers, and send them to Review plan."
         };
         return new ToolOutcome(Json(result), false) { NeedsChanged = true, DraftChanged = true, PreviewChanged = true };
+    }
+
+    /// <summary>Needs key: { "&lt;design id&gt;": user messages typed when it failed } for every design_plant run that failed.</summary>
+    public const string FailedDesignsKey = "failedDesigns";
+
+    /// <summary>
+    /// Resuming or redoing a failed design is the user's choice (hardening between phases 9
+    /// and 10: the live interviewer twice resumed a failed design on its own, each time
+    /// 10-20 minutes and several hundred thousand tokens). After a design_plant run failed,
+    /// another design_plant call is refused until the user has typed a message: one that
+    /// continues the failed design (based_on_design) gets the specific reason, any other
+    /// gets the general one. A design that failed before this user turn, or outside this
+    /// interview, does not block.
+    /// </summary>
+    private static ToolOutcome? RefuseWithoutTheUser(InterviewState state, Guid? basedOn, ToolContext context)
+    {
+        if (state.Needs[FailedDesignsKey] is not JsonObject failures) return null;
+        bool FailedThisTurn(string id) => failures[id] is JsonValue value && value.TryGetValue<int>(out int at) && at >= context.UserMessages;
+        if (basedOn is { } id && FailedThisTurn(id.ToString("D")))
+            return Failure([new("tool.resume_needs_user", "$.based_on_design",
+                $"Design {id:D} failed in this turn. Do not continue it on your own: tell the user which stage failed and why (from the earlier design_plant result), and ask whether to continue from that stage, change the request, or stop. Call design_plant with based_on_design only after the user answers.")]);
+        if (failures.Select(p => p.Key).Any(FailedThisTurn))
+            return Failure([new("tool.redesign_needs_user", "$",
+                "A design failed in this turn. Do not start another design on your own: tell the user which stage failed and why, and ask whether to continue it (based_on_design), change the request, or stop. Call design_plant again only after the user answers.")]);
+        return null;
     }
 
     /// <summary>preview_plant for a 3.0 design draft: the 3.0 engine from the history start to now plus <paramref name="hours"/>.</summary>

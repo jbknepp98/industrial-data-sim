@@ -1660,13 +1660,13 @@ function progressElement() {
   return el;
 }
 
-/** One design_progress event: design.stage (started|repairing|accepted|kept|failed), design.review (started|pass|revise|failed), design.done (ready|failed). */
+/** One design_progress event: design.stage (started|repairing|accepted|amended|kept|failed; amended: code repaired tag ranges), design.review (started|pass|revise|failed), design.done (ready|failed). */
 function onDesignProgress(d) {
   if (!d) return;
   if (!liveProgress || liveProgress.designId !== d.designId) liveProgress = { designId: d.designId, chips: {}, text: '', status: null, started: Date.now() };
   const chips = liveProgress.chips;
   if (d.event === 'design.stage') {
-    const status = { started: 'running', repairing: 'repairing', accepted: 'accepted', kept: 'kept', failed: 'failed' }[d.status] || d.status;
+    const status = { started: 'running', repairing: 'repairing', accepted: 'accepted', amended: 'accepted', kept: 'kept', failed: 'failed' }[d.status] || d.status;
     chips[d.stage] = { status, attempts: Math.max(chips[d.stage]?.attempts || 0, d.attempt || 0) };
   } else if (d.event === 'design.review') {
     // A revise sends findings back to their stages, which then run again.

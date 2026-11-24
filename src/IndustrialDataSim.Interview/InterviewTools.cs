@@ -69,6 +69,12 @@ public sealed record ToolContext(IInterviewModel Model, IDesignStore? Designs, G
 {
     /// <summary>Called with the token use and call count of every model call a tool makes.</summary>
     public Action<InterviewUsage, int> AddUsage { get; init; } = (_, _) => { };
+    /// <summary>
+    /// How many messages the user has typed in this interview so far. design_plant records
+    /// it with a failure and refuses to start again in the same user turn (resuming a failed
+    /// design is the user's choice, not the model's).
+    /// </summary>
+    public int UserMessages { get; init; }
 }
 
 /// <summary>The result of one tool call, returned to the model as a tool_result block.</summary>

@@ -163,6 +163,19 @@ public class GageClientTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task ACachedSystemPromptIsSentAsOneMarkedBlock()
+    {
+        var pulse = new FakePulse();
+        using var gage = new GageClient(Settings(), pulse);
+        await gage.CreateMessage(new GageMessageRequest([new UserMessageParam("hello")], 900) { System = "rules" });
+        await gage.CreateMessage(new GageMessageRequest([new UserMessageParam("hello")], 900) { System = "rules", CacheSystem = true });
+        Assert.Equal("rules", JsonNode.Parse(pulse.MessageBodies[0])!["system"]!.GetValue<string>());
+        var block = Assert.Single(JsonNode.Parse(pulse.MessageBodies[1])!["system"]!.AsArray())!;
+        Assert.Equal("rules", block["text"]!.GetValue<string>());
+        Assert.Equal("ephemeral", block["cache_control"]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task AcceptedOptionsAreSentAfterTheProbe()
     {
         var pulse = new FakePulse();
@@ -520,5 +533,39 @@ public class GageClientTests(Xunit.Abstractions.ITestOutputHelper output)
             Tools = [NamedTool("submit_stage")], Thinking = GageThinking.Adaptive, ToolChoice = GageToolChoice.Tool("submit_stage")
         });
         output.WriteLine($"stopReason={reply.StopReason?.Raw()} blocks={string.Join(",", reply.Content.Select(BlockKind))}");
+    }
+
+    /// <summary>
+    /// The live prompt-caching probe (hardening between phases 9 and 10): the same large
+    /// system prompt twice with cache_control, then a message prefix marked in the JSON.
+    /// Prints the usage of each call (token counts only, no content). Caching works through
+    /// Pulse when the second call reads from the cache.
+    /// </summary>
+    [Fact]
+    public async Task LiveProbeOfPromptCaching()
+    {
+        if (Environment.GetEnvironmentVariable("FLOWSIM_TEST_GAGE") != "1") return; // live stack only
+        using var gage = new GageClient(GageSettings.FromEnvironment());
+        string system = IndustrialDataSim.Interview.Design.DesignPrompts.StageSystem(
+            IndustrialDataSim.Interview.Design.DesignStages.Signals, IndustrialDataSim.Interview.Design.DesignPrompts.ExampleFamily.Biologics);
+        string Usage(Message m) => $"in={m.Usage.InputTokens} out={m.Usage.OutputTokens} cacheWrite={m.Usage.CacheCreationInputTokens} cacheRead={m.Usage.CacheReadInputTokens}";
+        for (int call = 1; call <= 2; call++)
+        {
+            var reply = await gage.CreateMessage(new GageMessageRequest([new UserMessageParam("Reply with the single word ok.")], 16) { System = system, CacheSystem = true });
+            output.WriteLine($"system call {call}: {Usage(reply)}");
+        }
+        // A message block marked in the JSON (how the design pipeline marks its stable prefix).
+        var marked = JsonSerializer.Deserialize<MessageParam>(new JsonObject
+        {
+            ["role"] = "user",
+            ["content"] = new JsonArray(
+                new JsonObject { ["type"] = "text", ["text"] = system, ["cache_control"] = new JsonObject { ["type"] = "ephemeral" } },
+                new JsonObject { ["type"] = "text", ["text"] = "Reply with the single word ok." })
+        }.ToJsonString())!;
+        for (int call = 1; call <= 2; call++)
+        {
+            var reply = await gage.CreateMessage(new GageMessageRequest([marked], 16) { System = "You answer connection tests." });
+            output.WriteLine($"message call {call}: {Usage(reply)}");
+        }
     }
 }

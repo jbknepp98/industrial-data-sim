@@ -134,6 +134,15 @@ public sealed record GageMessageRequest(IReadOnlyList<MessageParam> Messages, in
     /// silently left out, which the API treats as <c>auto</c>.
     /// </summary>
     public GageToolChoice? ToolChoice { get; init; }
+    /// <summary>
+    /// Marks the system prompt as a prompt-cache breakpoint (<c>cache_control:
+    /// {type: "ephemeral"}</c> on a single system text block), so a later call
+    /// with the same tools and system text reads that prefix from the cache.
+    /// Message blocks are marked by the caller in the message JSON. A prefix
+    /// shorter than the model's minimum is simply not cached; the API does not
+    /// refuse it.
+    /// </summary>
+    public bool CacheSystem { get; init; }
 }
 
 /// <summary>What <c>plant gage-check</c> reports after the full chain worked.</summary>
@@ -364,7 +373,10 @@ public sealed class GageClient : IDisposable
     private MessageCreateParams BuildRawParameters(GageMessageRequest request)
     {
         var parameters = new MessageCreateParams { Model = settings.Model, MaxTokens = request.MaxTokens, Messages = request.Messages.ToList() };
-        if (request.System is not null) parameters = parameters with { System = request.System };
+        if (request.System is not null)
+            parameters = request.CacheSystem
+                ? parameters with { System = new List<TextBlockParam> { new() { Text = request.System, CacheControl = new CacheControlEphemeral() } } }
+                : parameters with { System = request.System };
         if (request.Tools is { Count: > 0 }) parameters = parameters with { Tools = request.Tools.ToList() };
         if (request.Thinking == GageThinking.Adaptive) parameters = parameters with { Thinking = new ThinkingConfigAdaptive() };
         if (request.ToolChoice is { } choice)
