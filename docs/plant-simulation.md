@@ -1664,7 +1664,10 @@ exactly the code it was before.
 showed are not stored anywhere, so the page runs the design offline from the plant start
 to the delivery point (min(tag cursor, now)) with the stored anchor, which reproduces
 exactly the history the live plant wrote. The result is cached per plant for 5 minutes,
-keyed by simulation, model hash and anchor (a rebuilt plant never reads the old one);
+keyed by simulation, model hash and anchor (a rebuilt plant never reads the old one), and
+reused only for a delivery point at most 5 minutes later than the one it was computed for
+(during a backfill the delivery point moves days a minute; before 3.0.0-rc.1 an insight from
+early in the backfill was shown for up to 5 minutes after the plant went live);
 concurrent readers wait for one computation. The Summary refreshes every 15 s and reads
 the cache.
 

@@ -118,7 +118,12 @@ public sealed class DesignInsights(Func<DateTimeOffset> clock)
         lock (entry.Gate)
         {
             var now = clock();
-            if (entry.Value is { } cached && now - cached.ComputedUtc < MaxAge && cached.ThroughUtc <= throughUtc) return cached;
+            // Reused only while it is recent in both clocks: computed at most MaxAge ago, and for a
+            // delivery point at most MaxAge behind the one asked for. During a backfill the delivery
+            // point races ahead of real time, so an insight from early in the backfill is never shown
+            // for minutes after the plant went live (seen in the 3.0.0-rc.1 live run).
+            if (entry.Value is { } cached && now - cached.ComputedUtc < MaxAge
+                && cached.ThroughUtc <= throughUtc && throughUtc - cached.ThroughUtc <= MaxAge) return cached;
             entry.Value = Compute(entry, design, throughUtc, now);
             return entry.Value;
         }

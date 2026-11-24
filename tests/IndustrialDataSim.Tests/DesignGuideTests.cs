@@ -238,6 +238,24 @@ public class DesignGuideTests(DesignFixtures fixtures, ITestOutputHelper output)
         Assert.NotSame(second, cache.Get(design, "sha-b", design.AnchorUtc));
     }
 
+    /// <summary>
+    /// During a backfill the delivery point moves days in a minute: an insight computed early
+    /// in the backfill is not reused for a delivery point more than MaxAge later, even within
+    /// MaxAge of real time (the live run showed a guide that read the plant's first day).
+    /// </summary>
+    [Fact]
+    public void TheInsightCacheIsNotReusedOnceTheDeliveryPointHasMovedOn()
+    {
+        var design = DesignFixtures.Load(DesignFixtures.Json("biologics-suite"));
+        var now = design.AnchorUtc;
+        var cache = new DesignInsights(() => now);
+        var early = cache.Get(design, "sha", design.StartUtc.AddDays(1));
+        Assert.Same(early, cache.Get(design, "sha", design.StartUtc.AddDays(1).Add(DesignInsights.MaxAge)));
+        var later = cache.Get(design, "sha", design.AnchorUtc);
+        Assert.NotSame(early, later);
+        Assert.Equal(design.AnchorUtc, later.ThroughUtc);
+    }
+
     [Fact]
     public void TheRuntimeAndTheSpecShareOneTableDefinition()
     {
