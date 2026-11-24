@@ -1428,6 +1428,16 @@ stages, reviews and plan, and **Start from this** opens a new design interview w
 as the base. Timebase tokens, light and dark themes, and phone width as the rest of the
 page.
 
+**Formula fallbacks.** `else` is the whole formula's single run-time fallback, written once
+at the end. The tables-stage prompt says so with an example, and the parser answers a misplaced
+`else` (inside parentheses, a call, or a second one) with that rule, because the first live
+data-center design failed twice on per-term fallbacks.
+
+**Live run (November 24, 2026).** A data hall (PlanTestDC) designed from the page in 41 minutes
+over three runs (two failed at tables, resumed), 1.07 M input and 0.22 M output tokens; the
+second review was `revise` on engine range findings. Approve, Live, restart from snapshot, rebuild
+and remove all behaved as above; details in the phase 9 plan's implementation note.
+
 **Vocabulary.** The tables stage prompt asks for tables named the way the industry's own
 system names the record and for held product in the industry's words (heat_holds,
 batch_deviations, quality_holds); a service plant such as a data hall has no table for

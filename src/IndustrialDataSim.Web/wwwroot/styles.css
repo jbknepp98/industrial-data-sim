@@ -662,6 +662,7 @@ table.cols tr:last-child td { border-bottom: 0; }
 .design-row .row-name { flex: none; min-width: 160px; margin-right: 12px; }
 .design-row .metrics { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
 .design-row .metric { min-width: 110px; }
+.design-row .metric + .metric { margin-left: 16px; }
 .design-row .metric:nth-child(2) { min-width: 0; flex: 0 1 260px; }
 .design-row .metric:nth-child(2) .metric-value { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .design-row .metric:nth-child(3) { min-width: 170px; }
