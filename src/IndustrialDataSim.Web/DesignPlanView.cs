@@ -66,7 +66,7 @@ public static class DesignPlanView
         foreach (var stage in DesignStages.All)
         {
             var calls = design.Stages.Where(s => s.Stage == stage.Id).ToList();
-            var modelCalls = calls.Where(c => Mode(c) is not ("kept" or "amended")).ToList();
+            var modelCalls = calls.Where(c => Mode(c) is not ("kept" or "amended" or "kpis_dropped")).ToList();
             string status;
             if (calls.Count == 0)
             {
@@ -210,6 +210,6 @@ public static class DesignPlanView
     }
 
     /// <summary>"HiddenCause" → "hidden_cause", as the format writes the enum values.</summary>
-    private static string Snake(string pascal) =>
+    internal static string Snake(string pascal) =>
         string.Concat(pascal.Select((c, i) => char.IsUpper(c) ? (i > 0 ? "_" : "") + char.ToLowerInvariant(c) : c.ToString()));
 }

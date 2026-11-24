@@ -1068,4 +1068,112 @@ public class DesignPipelineTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(DesignStatus.Ready, outcome.Status);
         Assert.True(DesignLoader.Load(outcome.DesignJson!, DateTimeOffset.UtcNow).IsValid);
     }
+
+    // ---------------- a KPI the stage cannot fix (phase 10) ----------------
+
+    /// <summary>An hours-per-count KPI typed h: the live steel run's failure (pass 2), h/each for h.</summary>
+    private static JsonObject HoursPerCountKpi() => new()
+    {
+        ["id"] = "fm1_mtbf", ["name"] = "FM1 running hours per heat", ["unit"] = "h",
+        ["formula"] = "timeIn('FM1', 'running', 24h) / max(1 [each], rows('heats', 24h))"
+    };
+
+    [Fact]
+    public async Task AKpiStillInvalidAfterTwoRepairsIsDroppedAsAMinorFindingAndTheDesignFinishes()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, _, _) =>
+            {
+                if (tool != "submit_signals") return null;
+                var signals = SteelStages()[tool];
+                signals["kpis"]!.AsArray().Add(HoursPerCountKpi());
+                return Submit(tool, signals);
+            }
+        };
+        var store = new InMemoryDesignStore();
+        var events = new List<DesignProgress>();
+        var outcome = await Pipeline(model, store).RunAsync(SteelRequest(), events.Add);
+
+        // KPIs are referenced by nothing, so the design finishes without the one the stage could not type.
+        Assert.Equal(DesignStatus.Ready, outcome.Status);
+        Assert.Equal(3, outcome.CallsByStage["signals"]);
+        var design = JsonNode.Parse(store.Get(outcome.DesignId)!.DesignJson!)!.AsObject();
+        Assert.DoesNotContain(design["kpis"]!.AsArray(), k => k!["id"]!.GetValue<string>() == "fm1_mtbf");
+        Assert.Equal(SteelStages()["submit_signals"]["kpis"]!.AsArray().Count, design["kpis"]!.AsArray().Count);
+
+        // The stage row records the drop with the KPI and its errors; the repairs' errors show the count hint.
+        var signalRows = store.Get(outcome.DesignId)!.Stages.Where(s => s.Stage == "signals").ToList();
+        Assert.Equal(4, signalRows.Count);
+        var dropped = JsonNode.Parse(signalRows[^1].InputJson!)!;
+        Assert.Equal("kpis_dropped", dropped["mode"]!.GetValue<string>());
+        Assert.Equal("fm1_mtbf", dropped["dropped"]![0]!["id"]!.GetValue<string>());
+        Assert.Equal("design.formula.unit", dropped["dropped"]![0]!["errors"]![0]!["code"]!.GetValue<string>());
+        Assert.Null(signalRows[^1].ErrorsJson);
+        Assert.Contains("1 [each]", signalRows[0].ErrorsJson);
+
+        // The progress text says so, and the review sees it and stores it as a minor finding.
+        Assert.Contains(events, e => e.Stage == "signals" && e.Status == "accepted" && e.Text.Contains("FM1 running hours per heat"));
+        string reviewInput = FirstText(model.Requests.Last(r => r.ToolChoice?.ToolName == DesignPrompts.ReviewToolName));
+        Assert.Contains("FM1 running hours per heat (fm1_mtbf) was dropped", reviewInput);
+        var finding = Assert.Single(outcome.LastReview!.Findings, f => f.Source == "pipeline");
+        Assert.Equal((DesignFinding.Minor, "kpis", "signals"), (finding.Severity, finding.Section, finding.OwnerStage));
+        Assert.Equal(DesignReviewResult.Pass, outcome.LastReview.Verdict);
+
+        // The plan view counts three model calls for the stage; the drop row is bookkeeping.
+        var chips = IndustrialDataSim.Web.DesignPlanView.Describe(store.Get(outcome.DesignId)!, includeStages: true)["stages"]!.AsArray();
+        Assert.Equal(3, chips.OfType<JsonObject>().First(c => c["stage"]!.GetValue<string>() == "signals")["attempts"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task AStageWithAnErrorOutsideTheKpisStillFailsEvenWhenAKpiIsAlsoWrong()
+    {
+        var model = new StageModel
+        {
+            Override = (tool, _, _) =>
+            {
+                if (tool != "submit_signals") return null;
+                var signals = SteelStages()[tool];
+                signals["kpis"]!.AsArray().Add(HoursPerCountKpi());
+                signals["signals"]![0]!["formula"] = "no_such_name + 1";
+                return Submit(tool, signals);
+            }
+        };
+        var store = new InMemoryDesignStore();
+        var outcome = await Pipeline(model, store).RunAsync(SteelRequest());
+        Assert.Equal(DesignStatus.Failed, outcome.Status);
+        Assert.Equal("signals", outcome.FailedStage);
+        Assert.DoesNotContain(store.Get(outcome.DesignId)!.Stages, s => s.InputJson!.Contains("kpis_dropped"));
+    }
+
+    [Fact]
+    public void AUnitErrorForACountInTheDenominatorShowsBothUnitsAndHowToDivideByACount()
+    {
+        var steel = DesignFixtures.Json("steel-melt-cast-roll");
+        steel["kpis"]!.AsArray().Add(HoursPerCountKpi());
+        var loaded = DesignLoader.Load(steel.ToJsonString(), Now);
+        var error = Assert.Single(loaded.Errors);
+        Assert.Equal(("design.formula.unit", $"$.kpis[{steel["kpis"]!.AsArray().Count - 1}].formula"), (error.Code, error.Path));
+        output.WriteLine(error.Message);
+        Assert.Contains("(h/each)", error.Message);                 // what the formula gives
+        Assert.Contains("needs duration (h)", error.Message);        // what the KPI needs
+        Assert.Contains("It is duration (h) per each", error.Message);
+        Assert.Contains("x / (n / 1 [each])", error.Message);        // how to divide by a count
+        Assert.Contains("never [each] alone", error.Message);        // the form the language accepts
+        const string Rewrite = "(timeIn('FM1', 'running', 24h) / max(1 [each], rows('heats', 24h))) * 1 [each]";
+        Assert.Contains("Rewrite: " + Rewrite, error.Message);
+        Assert.DoesNotContain("0.62 [kA/MW]", error.Message);
+
+        // The rewrite it suggests compiles.
+        steel["kpis"]!.AsArray().Last()!["formula"] = Rewrite;
+        Assert.True(DesignLoader.Load(steel.ToJsonString(), Now).IsValid);
+
+        // A count left over in the numerator: divide by 1 [each]; other unit errors keep the general advice.
+        steel["kpis"]!.AsArray().Last()!["formula"] = "max(1 [each], rows('heats', 24h)) * 1 [h]";
+        var numerator = Assert.Single(DesignLoader.Load(steel.ToJsonString(), Now).Errors);
+        Assert.Contains("Divide it by 1 [each]", numerator.Message);
+        Assert.Contains("Rewrite: (max(1 [each], rows('heats', 24h)) * 1 [h]) / 1 [each]", numerator.Message);
+        steel["kpis"]!.AsArray().Last()!["formula"] = "1 [MW]";
+        Assert.Contains("0.62 [kA/MW]", Assert.Single(DesignLoader.Load(steel.ToJsonString(), Now).Errors).Message);
+    }
 }

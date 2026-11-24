@@ -117,7 +117,7 @@ public sealed record DesignPipelineOptions
 /// retried here: the run fails with the stage named. A reply cut off by max_tokens is
 /// never used; the retry, which counts as a repair, asks for a more compact stage.
 /// </summary>
-public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Func<DateTimeOffset>? clock = null, DesignPipelineOptions? options = null)
+public sealed partial class DesignPipeline(IInterviewModel model, IDesignStore store, Func<DateTimeOffset>? clock = null, DesignPipelineOptions? options = null)
 {
     internal static readonly JsonSerializerOptions Camel = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly Func<DateTimeOffset> clock = clock ?? (() => DateTimeOffset.UtcNow);
@@ -144,6 +144,8 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
         public int Repairs { get; set; }
         /// <summary>Accepted output of each stage (its sections; the outline's plan too).</summary>
         public Dictionary<string, JsonObject> Accepted { get; } = new(StringComparer.Ordinal);
+        /// <summary>KPIs the signals stage could not fix and the service dropped, as minor findings for the review (see <see cref="DropFailingKpis"/>).</summary>
+        public List<DesignFinding> DroppedKpis { get; } = [];
         public void Count(string stage) => Calls[stage] = Calls.GetValueOrDefault(stage) + 1;
     }
 
@@ -284,6 +286,8 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
             System = DesignPrompts.StageSystem(stage, run.Example), CacheSystem = true, Tools = [DesignPrompts.StageTool(stage)], ToolChoice = GageToolChoice.Tool(stage.ToolName)
         };
         IReadOnlyList<ValidationError> lastErrors = carriedErrors;
+        JsonObject? lastOutput = null;
+        if (stage == DesignStages.Signals) run.DroppedKpis.Clear(); // a new signals stage decides its KPIs again
         // Earlier-stage paths reported by any check of this stage so far: a repair may amend
         // them even after an attempt whose own errors were different (a bad amendment).
         var amendable = new HashSet<string>(StringComparer.Ordinal);
@@ -347,6 +351,7 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
                 amended = check.Amended;
             }
             store.AppendStage(run.DesignId, new(stage.Id, started, clock(), input.ToJsonString(), Clean(output, stage).ToJsonString(), errors.Count == 0 ? null : ErrorsJson(errors), usageJson));
+            lastOutput = output;
             if (errors.Count == 0)
             {
                 // Amended earlier stages are stored as their newest accepted output, so a resume uses them.
@@ -368,9 +373,80 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
                 ["content"] = new JsonArray(ToolResultsFor(reply, stage.ToolName, RepairText(run, stage, output, errors)).ToArray())
             });
         }
+        if (stage == DesignStages.Signals && lastOutput is not null && DropFailingKpis(run, stage, lastOutput, lastErrors, amendable) is { } withoutKpis)
+            return withoutKpis;
         run.Emit(new("design.stage", run.DesignId, stage.Id, stage.Number, "failed", 1 + options.MaxRepairs, $"{stage.Title}: still invalid after {options.MaxRepairs} repairs."));
         throw new StageFailure(stage.Id, "invalid", $"the stage output still had {lastErrors.Count} error(s) after {options.MaxRepairs} repair calls (first: {lastErrors[0].Code} at {lastErrors[0].Path}). The stages before it are stored; run design_plant again (based_on_design resumes from this stage), or simplify the request.", lastErrors);
     }
+
+    /// <summary>
+    /// The last resort of the signals stage: when every error left after the last repair is
+    /// in a KPI (<c>$.kpis[i]…</c>), those KPIs are dropped and the rest of the stage is
+    /// accepted, instead of failing the whole design. KPIs are referenced by nothing else (no
+    /// formula, rule, story or check can name one; the engine never evaluates them while the
+    /// plant runs), so removing one cannot break the design; the stage is checked again
+    /// without them to be sure. The drop is recorded in a stage row (mode
+    /// <c>kpis_dropped</c>, with each KPI's id, name and errors), in the progress text, and
+    /// as a minor finding for the review. Null when some error is elsewhere, or the stage
+    /// still does not validate without them (the stage then fails as before).
+    /// </summary>
+    private JsonObject? DropFailingKpis(Run run, DesignStage stage, JsonObject output, IReadOnlyList<ValidationError> errors, IReadOnlySet<string> amendable)
+    {
+        if (errors.Count == 0 || output["kpis"] is not JsonArray kpis) return null;
+        var indices = new SortedSet<int>();
+        foreach (var error in errors)
+        {
+            var match = KpiPath().Match(error.Path);
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out int index) || index >= kpis.Count) return null;
+            indices.Add(index);
+        }
+        var candidate = output.DeepClone().AsObject();
+        var remaining = candidate["kpis"]!.AsArray();
+        var dropped = new List<(string Id, string Name, List<ValidationError> Errors)>();
+        foreach (int index in indices.Reverse())
+        {
+            string id = (remaining[index]?["id"] as JsonValue)?.TryGetValue<string>(out var i) == true ? i : $"kpis[{index}]";
+            string name = (remaining[index]?["name"] as JsonValue)?.TryGetValue<string>(out var n) == true ? n : id;
+            dropped.Insert(0, (id, name, errors.Where(e => KpiPath().Match(e.Path).Groups[1].Value == index.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList()));
+            remaining.RemoveAt(index);
+        }
+        var (check, amended) = Check(run, stage, candidate, amendable);
+        if (check.Count > 0) return null;
+
+        var now = clock();
+        var record = new JsonObject
+        {
+            ["mode"] = "kpis_dropped",
+            ["dropped"] = new JsonArray(dropped.Select(d => (JsonNode)new JsonObject
+            {
+                ["id"] = d.Id, ["name"] = d.Name,
+                ["errors"] = new JsonArray(d.Errors.Select(e => (JsonNode)new JsonObject { ["code"] = e.Code, ["path"] = e.Path, ["message"] = e.Message }).ToArray())
+            }).ToArray())
+        };
+        var cleaned = Clean(candidate, stage);
+        store.AppendStage(run.DesignId, new(stage.Id, now, now, record.ToJsonString(), cleaned.ToJsonString(), null, null));
+        foreach (var (owner, changed) in amended)
+        {
+            store.AppendStage(run.DesignId, new(owner, now, now, new JsonObject { ["mode"] = "amended", ["by"] = stage.Id }.ToJsonString(), changed.ToJsonString(), null, null));
+            run.Accepted[owner] = changed;
+        }
+        foreach (var d in dropped)
+        {
+            var first = d.Errors[0];
+            string message = first.Message.Length <= 300 ? first.Message : first.Message[..300] + "…";
+            run.DroppedKpis.Add(new DesignFinding(DesignFinding.Minor, "kpis", null,
+                $"KPI {d.Name} ({d.Id}) was dropped: its formula still failed validation after {options.MaxRepairs} repairs ({first.Code}: {message})",
+                "Nothing else depends on a KPI, so the design runs without it. To have it, ask for it again in a change, with a formula whose unit matches the KPI's unit.", "pipeline")
+            { OwnerStage = DesignStages.Signals.Id });
+        }
+        string names = string.Join(", ", dropped.Select(d => d.Name));
+        run.Emit(new("design.stage", run.DesignId, stage.Id, stage.Number, "accepted", 1 + options.MaxRepairs,
+            $"{stage.Title}: done, without {dropped.Count} KPI{(dropped.Count == 1 ? "" : "s")} it could not fix ({names}); the review lists {(dropped.Count == 1 ? "it" : "them")} as a minor finding."));
+        return cleaned;
+    }
+
+    [GeneratedRegex(@"^\$\.kpis\[(\d+)\]")]
+    private static partial Regex KpiPath();
 
     /// <summary>Only the stage's own sections (and the outline's plan), so a stray top-level key never reaches the design.</summary>
     private static JsonObject Clean(JsonObject output, DesignStage stage)
@@ -588,6 +664,8 @@ public sealed class DesignPipeline(IInterviewModel model, IDesignStore store, Fu
                 $"Signals and quality: {fixes.Count} tag range{(fixes.Count == 1 ? "" : "s")} repaired from the preview."));
         }
         var engine = DesignReview.EngineFindings(design, preview);
+        // KPIs the signals stage dropped (minor): stored with the round and shown to the reviewer.
+        if (run.DroppedKpis.Count > 0) engine = [.. engine, .. run.DroppedKpis];
         (string Verdict, string Summary, List<DesignFinding> Findings, InterviewUsage Usage, int Calls) answer;
         try
         {

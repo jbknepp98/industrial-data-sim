@@ -35,7 +35,11 @@ public static class FormulaCompiler
         }
         var diagnostics = new List<FormulaDiagnostic>();
         var binder = new FormulaBinder(scope, path, diagnostics);
-        var body = binder.Coerce(binder.Bind(tree.Body), expected);
+        // The body's own text for a concrete rewrite in a unit message: the whole formula, or
+        // the part before its one top-level else (else is only a whole-formula fallback).
+        var parts = text.Split(" else ", StringSplitOptions.None);
+        string? bodyText = tree.Fallback is null ? text : parts.Length == 2 ? parts[0] : null;
+        var body = binder.Coerce(binder.Bind(tree.Body), expected, bodyText);
         FormulaNode? fallback = null;
         if (tree.Fallback is not null)
             fallback = binder.Coerce(binder.Bind(tree.Fallback), expected with { Description = "the fallback after else" });

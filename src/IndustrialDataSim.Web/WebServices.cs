@@ -52,6 +52,10 @@ public sealed class WebServices
     public PlantHostingOptions? HostingOptions { get; init; }
     public Func<DateTimeOffset> Clock { get; init; } = () => DateTimeOffset.UtcNow;
     public InterviewGate Gate { get; } = new();
+
+    private DesignInsights? insights;
+    /// <summary>The cached offline runs of 3.0 plants (KPIs, buffer levels, story moments) the browser and the demo guide read.</summary>
+    public DesignInsights Insights => LazyInitializer.EnsureInitialized(ref insights, () => new DesignInsights(() => Clock()));
 }
 
 /// <summary>Host settings: where to listen and which Host headers to accept.</summary>

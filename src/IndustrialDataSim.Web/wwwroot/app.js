@@ -560,7 +560,7 @@ $('approve-yes').addEventListener('click', async () => {
 function renderPreview() {
   const preview = interview?.preview;
   $('preview-section').hidden = !preview;
-  $('gage-kit').hidden = !preview || interview.previewKind === 'design';
+  $('gage-kit').hidden = !preview;
   if (!preview) { renderedPreviewKey = null; return; }
   // A 3.0 design preview has its own shape (tables, tags, areas, KPIs, story moments).
   if (interview.previewKind === 'design') {
@@ -568,6 +568,7 @@ function renderPreview() {
     if (key === renderedPreviewKey) return;
     renderedPreviewKey = key;
     $('preview').innerHTML = designPreviewHtml(preview);
+    renderGageKit(); // built from the design draft, with the names the plant gets
     return;
   }
   const key = interview.id + preview.anchorUtc + preview.changeCount;
@@ -633,8 +634,7 @@ function renderLive() {
   if (!name) return;
   $('live-title').textContent = name;
   const base = `/api/plants/${encodeURIComponent(name)}`;
-  // 3.0 designed plants get their demo guide and Gage briefs with the downstream views (a later version).
-  $('live-downloads').innerHTML = interview.flavor === 'design' ? '' : plantFiles(base);
+  $('live-downloads').innerHTML = plantFiles(base);
   const refresh = async () => {
     try {
       const data = await api('GET', '/api/plants');
@@ -1037,6 +1037,7 @@ const SHORT_MEASURE = { Vibration: 'vib', FillVolume: 'fill', Temperature: 'temp
 function fmtValue(v) { return typeof v === 'number' ? (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(Math.abs(v) < 10 ? 2 : 1)) : String(v); }
 
 function renderSummary() {
+  if (browse.summary.engine === 'design') return renderDesignSummary();
   const s = browse.summary, o = browse.overview && !browse.overview.failed ? browse.overview : null;
   const now = o?.now || {}, counts = o?.counts || {}, root = s.tagRoot;
   const val = tag => now[tag]?.[1];
@@ -1161,6 +1162,7 @@ function flowSvg(s, x, now, planted) {
 function trimText(text, width) { const max = Math.floor((width - 22) / 7.2); return text.length > max ? text.slice(0, max - 1) + '…' : text; }
 function startFlows() {
   if (reduceMotion.matches) return;
+  startTokens();
   document.querySelectorAll('#pane-summary .bottles').forEach(g => {
     const count = Math.max(4, Math.round(Number(g.dataset.span) / 110)), dur = Math.max(5, Number(g.dataset.span) / 110);
     for (let i = 0; i < count; i++) {
@@ -1191,6 +1193,261 @@ function timeline(s, o, asOf) {
     return `<div class="sum-tl-row"><span class="name">${esc(l.id)} · ${esc(l.name)}</span><div class="lane">${stops}${story}<span class="now" style="left:${pos(asOf)}"></span></div></div>`;
   }).join('');
   return `<div class="sum-tl"><div class="sum-tl-row axis"><span></span><div class="ticks">${ticks.join('')}</div></div>${rows}</div>`;
+}
+
+// ----- Summary of a 3.0 designed plant -----
+// The same layout as the 2.0 Summary (paragraph, key numbers, flow, timeline,
+// stories and records), drawn only from the plant's design and its own data:
+// areas instead of lines, assets with their state categories, buffers with
+// their fill, tokens labeled by the material that moves (or by what an area
+// serves when no material moves), the core downtime_events and asset_states
+// tables, and the story moments as they actually happened (overview.insight).
+
+/** A state category of the design (running, idle, starved, …) as the flow's LED class. */
+function categoryClass(category) {
+  const c = lc(category);
+  if (c === 'running') return 'run';
+  if (c === 'down' || c === 'maintenance') return 'down';
+  if (['starved', 'blocked', 'setup'].includes(c)) return 'change';
+  return 'idle';
+}
+const words = id => String(id ?? '').replace(/_/g, ' ');
+const MASTER_TABLES = new Set(['assets', 'people', 'skills', 'person_skills', 'materials']);
+const POWER_UNITS = new Set(['W', 'kW', 'MW', 'VA', 'kVA', 'MVA', 'hp']);
+
+function renderDesignSummary() {
+  const s = browse.summary, o = browse.overview && !browse.overview.failed ? browse.overview : null;
+  const ins = o?.insight || null, now = o?.now || {}, counts = o?.counts || {};
+  const base = `/api/plants/${encodeURIComponent(s.simulation)}`;
+  const asOf = Date.parse(o?.asOfUtc || s.delivery.tagCursorUtc || s.window.anchorUtc);
+  const days = Math.max(1, Math.round((asOf - Date.parse(s.window.startUtc)) / 864e5));
+  const assets = s.areas.flatMap(a => a.assets.map(x => ({ ...x, area: a.id })));
+  // Current state per asset: the core asset_states table first, else the offline run.
+  const state = new Map();
+  for (const a of ins?.assets || []) state.set(a.asset, { state: a.state, category: a.category });
+  for (const r of o?.states || []) state.set(r.asset, { state: r.state, category: r.category });
+  // When each story moment showed (or is planned to), from the offline run where it has fired.
+  const happened = new Map((ins?.moments || []).map(m => [`${m.story}.${m.event}`, m]));
+  const moments = s.stories.flatMap(st => st.moments.map(m => {
+    const fired = happened.get(`${st.id}.${m.id}`);
+    return { ...m, story: st.id, storyTitle: st.title, when: fired?.happenedUtc || m.atUtc, fired: !!fired, rows: fired?.rows || [] };
+  }));
+
+  const kpi = (big, label, small = '') => `<div class="sum-kpi"><b>${big}</b><span>${label}</span>${small ? `<small>${small}</small>` : ''}</div>`;
+  const kpiTiles = (ins?.kpis || []).slice(0, 6).map(k => {
+    const declared = s.kpis.find(x => x.id === k.id)?.expect;
+    return kpi(k.value == null ? '—' : `${esc(fmtValue(k.value))}${k.unit && k.unit !== 'ratio' ? `<span class="unit"> ${esc(k.unit)}</span>` : ''}`, esc(k.name),
+      k.value == null ? esc(k.problem || 'no value yet') : declared ? `expected ${esc(fmtValue(declared[0]))}–${esc(fmtValue(declared[1]))}` : '');
+  });
+  const tiles = [
+    ...kpiTiles,
+    counts.downtime_events !== undefined ? kpi(num(counts.downtime_events), 'downtime events', `${num(counts.work_orders)} work orders`) : '',
+    kpi(`${days} day${days === 1 ? '' : 's'}`, 'of history', `since ${esc(fmtTime(s.window.startUtc))}`)
+  ].join('');
+
+  const storyCount = new Map();
+  for (const m of moments) if (m.asset) storyCount.set(m.asset, (storyCount.get(m.asset) || 0) + 1);
+  const flows = s.areas.map(area => designFlowSvg(s, area, ins, now, state, storyCount)).join('');
+
+  const stories = s.stories.length
+    ? s.stories.map((t, i) => `<div class="sum-story"><span class="n">${i + 1}</span><div><b>${esc(t.title)}</b>${t.pitch ? `<p>${esc(t.pitch)}</p>` : ''}
+        <ul class="sum-moments">${moments.filter(m => m.story === t.id).map(m => `<li><span class="mk ${esc(m.kind)}">${esc(words(m.kind))}</span> ${esc(fmtTime(m.when))}${Date.parse(m.when) > asOf ? ' <span class="muted">(to come)</span>' : ''} · ${esc(m.targetName)}${m.reveals ? `<div class="muted">${esc(m.reveals)}</div>` : ''}</li>`).join('')}</ul></div></div>`).join('')
+    : '<p class="muted">This design has no stories.</p>';
+  const recs = Object.entries(counts).filter(([p, n]) => !MASTER_TABLES.has(p) && n > 0).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const max = Math.max(1, ...recs.map(r => r[1]));
+  const records = recs.length ? recs.map(([p, n], i) => `<div class="sum-rec"><span title="${esc(s.tablePrefix + p)}">${esc(words(p).replace(/^./, c => c.toUpperCase()))}</span><span class="bar"><i style="width:${(n / max * 100).toFixed(1)}%;animation-delay:${i * 50}ms"></i></span><b>${num(n)}</b></div>`).join('')
+    : '<p class="muted">No records yet.</p>';
+  const live = o?.failed ? problem(o.failed) : [o?.nowProblem, o?.insightProblem].filter(Boolean).map(t => `<p class="muted">${esc(t)}</p>`).join('');
+
+  $('pane-summary').innerHTML = `
+    <p class="sum-intro">${designStory(s, o, ins, assets, state, moments, days, asOf)}</p>
+    <div class="sum-kpis">${tiles}</div>${live}
+    <section class="sum-section"><div class="sum-title"><h2>Process flow, now</h2><span>${s.flows.length ? 'Material moves left to right through its buffers while the assets run; a buffer shows how full it is.' : 'The assets of each area, with what they serve flowing while they run.'} A purple badge counts an asset's story moments.</span></div>${flows}</section>
+    <section class="sum-section"><div class="sum-title"><h2>The history, by area</h2><span>Red: unplanned downtime · amber: planned work · purple: story moments (hollow: still to come) · blue: now. Hover a marker for details.</span></div>${designTimeline(s, o, moments, asOf)}</section>
+    <div class="sum-split">
+      <section><div class="sum-title"><h2>What the demo shows</h2><span>${s.stories.length} stor${s.stories.length === 1 ? 'y' : 'ies'} · ${moments.length} planted moment${moments.length === 1 ? '' : 's'}</span></div>${stories}</section>
+      <section><div class="sum-title"><h2>Records so far</h2><span><code>${esc(s.tablePrefix)}*</code> in flow_data_sim</span></div><div class="sum-records">${records}</div></section>
+    </div>
+    <div class="sum-split sum-foot">
+      <dl class="kv"><dt>Tags</dt><dd>${num(s.counts.tags)} in Dataset ${s.dataset ? `<code>${esc(s.dataset)}</code>` : '—'}${s.datasetCreated ? ' (365-day purge)' : ''}</dd>
+        <dt>Tables</dt><dd><code>${esc(s.tablePrefix)}*</code> · ${num(s.counts.tables)} in <code>flow_data_sim</code> (${num(s.counts.domainTables)} designed for this plant)</dd>
+        <dt>Delivery</dt><dd>${num(s.delivery.appliedSequence)} changes applied · tags through ${esc(fmtTime(s.delivery.tagCursorUtc))} · snapshot ${esc(fmtTime(s.delivery.snapshotUtc))}</dd></dl>
+      <div class="downloads">${plantFiles(base)}</div>
+    </div>`;
+  startFlows();
+}
+
+// One paragraph at the top, in the plant's own words: the site and what it makes or
+// serves (the design's description), its size, its life so far, its story, and now.
+function designStory(s, o, ins, assets, state, moments, days, asOf) {
+  const counts = o?.counts || {};
+  const list = items => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
+  const sentences = [];
+  sentences.push(`<b>${esc(s.simulation)}</b> simulates ${esc(s.site.name)}, a ${esc(s.site.industry)} site. ${esc(s.site.description)}`);
+  if (s.audience?.product) sentences.push(`It makes or provides ${esc(s.audience.product)}.`);
+  sentences.push(`The design has ${s.areas.length} area${s.areas.length === 1 ? '' : 's'} (${list(s.areas.map(a => esc(a.name)))}) and ${assets.length} assets` +
+    (s.materials.length ? `, moving ${list(s.materials.slice(0, 4).map(m => esc(lc(m.name))))}${s.materials.length > 4 ? ' and more' : ''}.` : '.'));
+  const unplanned = (o?.downtime || []).filter(d => lc(d.category) === 'unplanned').length;
+  const life = [];
+  const domain = Object.entries(counts).filter(([p, n]) => !MASTER_TABLES.has(p) && n > 0 && !['asset_states', 'downtime_events', 'work_orders', 'work_order_status', 'lots', 'lot_genealogy'].includes(p))
+    .sort((a, b) => b[1] - a[1]).slice(0, 2);
+  for (const [p, n] of domain) life.push(`${num(n)} ${esc(words(p))} rows`);
+  if (counts.downtime_events !== undefined) life.push(`${num(counts.downtime_events)} downtime events (${num(unplanned)} unplanned)`);
+  if (counts.work_orders !== undefined) life.push(`${num(counts.work_orders)} work orders`);
+  sentences.push(`It has run for ${days} day${days === 1 ? '' : 's'}, since ${esc(fmtTime(s.window.startUtc))}` + (life.length ? `, with ${list(life)} so far.` : '.'));
+  if (s.stories.length) {
+    const past = moments.filter(m => Date.parse(m.when) <= asOf).map(m => m.when).sort();
+    sentences.push(`Its stor${s.stories.length === 1 ? 'y' : 'ies'}: ${list(s.stories.map(t => esc(lc(t.title))))}, told through ${moments.length} planted moment${moments.length === 1 ? '' : 's'}` +
+      (past.length ? `, the latest so far on ${esc(fmtTime(past[past.length - 1]))}.` : '.'));
+  }
+  const known = assets.filter(a => state.has(a.id));
+  if (known.length) {
+    const running = known.filter(a => categoryClass(state.get(a.id).category) === 'run');
+    const down = known.filter(a => categoryClass(state.get(a.id).category) === 'down');
+    sentences.push(`Right now ${running.length} of ${known.length} assets are running` + (down.length ? `; ${list(down.slice(0, 3).map(a => `${esc(a.name)} is ${esc(lc(state.get(a.id).category))}`))}.` : '.'));
+  }
+  return sentences.join(' ');
+}
+
+/** The word a token carries in an area without material buffers: what its assets serve, judged by their tags' units. */
+const FLOW_UNIT = /^(gpm|cfm|m3\/h|m3\/min|L\/min|L\/h|L\/s)$/;
+function serviceWord(s, area) {
+  const ids = new Set(area.assets.map(a => a.id));
+  const units = (s.tags || []).filter(t => ids.has(t.asset)).map(t => t.unit);
+  if (units.some(u => POWER_UNITS.has(u))) return 'power';
+  if (units.some(u => FLOW_UNIT.test(u))) return 'flow';
+  return words(area.process);
+}
+
+/**
+ * One area as a row of nodes left to right: its assets in flow order, with each buffer
+ * between the asset that fills it and the one that draws from it. A buffer that feeds the
+ * next area closes the row. Tokens move along the row while any of its assets runs,
+ * labeled with the material that moves (or, without buffers, with what the area serves).
+ */
+function designFlowSvg(s, area, ins, now, state, storyCount) {
+  const levels = new Map((ins?.buffers || []).map(b => [b.id, b]));
+  const ids = new Set(area.assets.map(a => a.id));
+  // Order: follow the buffers from assets with nothing upstream in this area.
+  const into = new Map(), outOf = new Map();
+  for (const f of s.flows) {
+    for (const from of f.from) if (ids.has(from)) (outOf.get(from) || outOf.set(from, []).get(from)).push(f);
+    for (const to of f.to) if (ids.has(to)) (into.get(to) || into.set(to, []).get(to)).push(f);
+  }
+  const nodes = [], placed = new Set(), placedBuffers = new Set();
+  const visit = id => {
+    if (placed.has(id)) return;
+    placed.add(id);
+    nodes.push({ kind: 'asset', asset: area.assets.find(a => a.id === id) });
+    for (const f of outOf.get(id) || []) {
+      if (placedBuffers.has(f.id)) continue;
+      placedBuffers.add(f.id);
+      nodes.push({ kind: 'buffer', flow: f, leaves: !f.to.some(t => ids.has(t)) });
+      for (const t of f.to) if (ids.has(t)) visit(t);
+    }
+  };
+  const roots = area.assets.filter(a => !(into.get(a.id) || []).some(f => f.from.some(x => ids.has(x))));
+  for (const a of roots) if (!a.parent || !ids.has(a.parent)) visit(a.id);
+  for (const a of area.assets) visit(a.id); // children and anything not reached
+  // The material on the move: the first buffer's, else what the assets produce, else what the area serves.
+  const firstBuffer = nodes.find(n => n.kind === 'buffer');
+  const produced = area.assets.flatMap(a => a.produces || [])[0];
+  const label = firstBuffer ? words(firstBuffer.flow.material) : produced ? words(produced) : serviceWord(s, area);
+  const running = area.assets.some(a => categoryClass(state.get(a.id)?.category) === 'run');
+
+  const W = 1100, top = 40, h = 64, gap = 22, perRow = 7, rowGap = 34;
+  const rows = [];
+  for (let i = 0; i < nodes.length; i += perRow) rows.push(nodes.slice(i, i + perRow));
+  const widthOf = n => n.kind === 'buffer' ? 0.62 : 1;
+  let svg = '', paths = '';
+  rows.forEach((row, r) => {
+    const units = row.reduce((sum, n) => sum + widthOf(n), 0);
+    const unitW = Math.min(170, (W - gap * (row.length - 1)) / Math.max(1, units));
+    const y0 = top + r * (h + rowGap);
+    let x = 0;
+    const centers = [];
+    for (const n of row) {
+      const w = unitW * widthOf(n);
+      centers.push(x + w / 2);
+      if (n.kind === 'asset') svg += designAssetSvg(s, n.asset, x, y0, w, h, now, state, storyCount);
+      else svg += designBufferSvg(n.flow, levels.get(n.flow.id), n.leaves, s, x, y0, w, h);
+      x += w + gap;
+    }
+    if (centers.length > 1) {
+      const path = `M${centers[0]} ${y0 + h / 2} H${centers[centers.length - 1]}`;
+      paths += `<path class="pipe${running ? ' on' : ''}" d="${path}"/>` + (running ? `<path class="stream" d="${path}"/><g class="tokens" data-path="${path}" data-span="${centers[centers.length - 1] - centers[0]}" data-label="${esc(label)}"></g>` : '');
+    }
+  });
+  const height = top + rows.length * (h + rowGap) - rowGap + (running ? 12 : 30);
+  const meta = [running ? `${label} moving` : 'no asset running', `${area.assets.length} asset${area.assets.length === 1 ? '' : 's'}`, words(area.process)].map(esc).join(' · ');
+  return `<svg class="sum-flow" viewBox="-10 0 ${W + 20} ${height}" role="img" aria-label="${esc(area.name)} process flow: ${meta}">
+    <text class="line-label" x="0" y="20">${esc(area.name)}</text><text class="line-meta" x="${Math.min(700, area.name.length * 8 + 24)}" y="20">${meta}</text>
+    ${paths}${svg}
+    ${running ? '' : `<text class="paused" x="${W / 2}" y="${height - 8}" text-anchor="middle">Flow paused: no asset in ${esc(area.name)} is running</text>`}</svg>`;
+}
+
+function designAssetSvg(s, a, x, y, w, h, now, state, storyCount) {
+  const st = state.get(a.id), cls = categoryClass(st?.category);
+  // The asset's first number tag with a live value, in the design's order.
+  const tag = (s.tags || []).find(t => t.asset === a.id && t.type === 'number' && typeof now[t.name]?.[1] === 'number');
+  const detail = tag ? `${tag.name.split('.').pop()} ${fmtValue(now[tag.name][1])}${tag.unit ? ' ' + tag.unit : ''}` : (st ? `${words(st.state)}` : 'no state yet');
+  const count = storyCount.get(a.id) || 0;
+  return `<g class="unit ${cls}${count ? ' alert' : ''}" transform="translate(${x},${y})"><title>${esc(a.name)} (${esc(a.type)}): ${esc(st ? `${words(st.state)}, ${st.category}` : 'no state yet')}${count ? ` · ${count} story moment${count > 1 ? 's' : ''}` : ''}</title>
+    <rect width="${w}" height="${h}" rx="12"/><circle class="led ${cls}" cx="${w - 14}" cy="14" r="4.5"/>
+    <text class="id" x="12" y="20">${esc(trimText(a.id, w))}</text><text class="nm" x="12" y="38">${esc(trimText(a.name, w))}</text><text class="val" x="12" y="54">${esc(trimText(detail, w))}</text>
+    ${count ? `<g transform="translate(-6,-6)"><circle class="badge" r="10"/><text class="badge-t" text-anchor="middle" y="3.5">${count}</text></g>` : ''}</g>`;
+}
+
+function designBufferSvg(f, level, leaves, s, x, y, w, h) {
+  const fill = level && f.capacity > 0 ? Math.max(0, Math.min(1, level.level / f.capacity)) : null;
+  const inner = h - 22;
+  const to = leaves ? s.areas.find(a => a.assets.some(x => f.to.includes(x.id)))?.name : null;
+  return `<g class="buffer" transform="translate(${x},${y})"><title>${esc(f.id)}: ${esc(f.materialName)}${fill == null ? '' : `, ${fmtValue(level.level)} of ${fmtValue(f.capacity)} ${f.unit}`}${to ? ` → ${to}` : ''}</title>
+    <rect class="tank" x="${w / 2 - 14}" y="4" width="28" height="${inner}" rx="5"/>
+    ${fill == null ? '' : `<rect class="level" x="${w / 2 - 12}" y="${4 + inner - 2 - (inner - 4) * fill}" width="24" height="${(inner - 4) * fill}" rx="3"/>`}
+    <text class="id" x="${w / 2}" y="${h - 4}" text-anchor="middle">${esc(trimText(to ? `→ ${to}` : f.id, w + 30))}</text>
+    <text class="val" x="${w / 2}" y="${inner / 2 + 8}" text-anchor="middle">${fill == null ? '' : Math.round(fill * 100) + '%'}</text></g>`;
+}
+
+/** Moving tokens with the material's (or service's) name, for the design flows; 2.0 bottles are drawn by startFlows. */
+function startTokens() {
+  document.querySelectorAll('#pane-summary .tokens').forEach(g => {
+    const span = Number(g.dataset.span), count = Math.max(2, Math.round(span / 170)), dur = Math.max(6, span / 90);
+    const label = g.dataset.label, width = Math.max(30, label.length * 6.4 + 12);
+    for (let i = 0; i < count; i++) {
+      const t = document.createElementNS(SVGNS, 'g');
+      t.setAttribute('class', 'token');
+      t.innerHTML = `<rect x="${-width / 2}" y="-8" width="${width}" height="16" rx="8"/><text text-anchor="middle" y="3.5">${esc(label)}</text>`;
+      const m = document.createElementNS(SVGNS, 'animateMotion');
+      m.setAttribute('dur', dur + 's'); m.setAttribute('repeatCount', 'indefinite'); m.setAttribute('path', g.dataset.path); m.setAttribute('begin', (-i * dur / count) + 's');
+      t.appendChild(m); g.appendChild(t);
+    }
+  });
+}
+
+function designTimeline(s, o, moments, asOf) {
+  const t0 = Date.parse(s.window.startUtc);
+  // Moments still to come (up to three days ahead) widen the axis past now.
+  const ahead = moments.map(m => Date.parse(m.when)).filter(t => t > asOf && t <= asOf + 3 * 864e5);
+  const t1 = Math.max(asOf, t0 + 3600e3, ...ahead);
+  const pos = ms => Math.min(100, Math.max(0, (ms - t0) / (t1 - t0) * 100)).toFixed(2) + '%';
+  const ticks = [];
+  const spanDays = (t1 - t0) / 864e5, every = spanDays > 21 ? 7 : spanDays > 10 ? 2 : 1;
+  for (let d = new Date(t0), i = 0; d.getTime() <= t1; d.setUTCDate(d.getUTCDate() + 1), i++) {
+    const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+    if (midnight < t1 && i % every === 0) ticks.push(`<span style="left:${pos(midnight)}">${new Date(midnight).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}</span>`);
+  }
+  const marker = (ms, cls, label) => `<span class="ev ${cls}" tabindex="0" style="left:${pos(ms)}" aria-label="${esc(label)}"></span><span class="tip" style="left:${pos(ms)}">${esc(label)}</span>`;
+  const areaOf = new Map(s.areas.flatMap(a => a.assets.map(x => [x.id, a.id])));
+  const nameOf = new Map(s.areas.flatMap(a => a.assets.map(x => [x.id, x.name])));
+  const storyMarker = m => marker(Date.parse(m.when), Date.parse(m.when) > asOf ? 'story ahead' : 'story', `${m.storyTitle} · ${words(m.kind)} · ${m.targetName} · ${fmtTime(m.when)}`);
+  const lane = (id, name, stops, marks) => `<div class="sum-tl-row"><span class="name" title="${esc(name)}">${esc(name)}</span><div class="lane">${stops}${marks}<span class="now" style="left:${pos(asOf)}"></span></div></div>`;
+  const rows = s.areas.map(a => lane(a.id, a.name,
+    (o?.downtime || []).filter(d => (d.area || areaOf.get(d.asset)) === a.id).map(d => marker(Date.parse(d.startUtc), lc(d.category) === 'planned' ? 'planned' : 'down',
+      `${nameOf.get(d.asset) || d.asset} · ${d.reason || d.category} · ${fmtTime(d.startUtc)}`)).join(''),
+    moments.filter(m => m.asset && areaOf.get(m.asset) === a.id).map(storyMarker).join(''))).join('');
+  const site = moments.filter(m => !m.asset || !areaOf.has(m.asset));
+  return `<div class="sum-tl"><div class="sum-tl-row axis"><span></span><div class="ticks">${ticks.join('')}</div></div>${rows}${site.length ? lane('site', 'Site', '', site.map(storyMarker).join('')) : ''}</div>`;
 }
 
 // ----- Time series -----

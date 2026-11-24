@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using IndustrialDataSim.Core.Design;
 using IndustrialDataSim.Core.Plant;
 using IndustrialDataSim.Interview;
 using IndustrialDataSim.Runtime;
@@ -372,7 +373,16 @@ public static class WebApp
                 if (record.DraftModelJson is null)
                     return Error(StatusCodes.Status409Conflict, "gage.no_draft", "There is no plant plan yet. Finish the interview until the preview is ready.");
                 if (InterviewState.IsDesign(record.DraftModelJson))
-                    return Error(StatusCodes.Status409Conflict, "gage.design_not_supported", DesignKitMissing);
+                {
+                    // A 3.0 draft: the kit from the design, with the names the plant gets when it is built.
+                    var loadedDesign = IndustrialDataSim.Core.Design.DesignLoader.Load(record.DraftModelJson, services.Clock());
+                    if (!loadedDesign.IsValid) return Error(StatusCodes.Status409Conflict, "gage.draft_invalid", "The design no longer validates. Ask the interviewer to run the design again from this one, then preview it.");
+                    var design = loadedDesign.Design!;
+                    string designDataset = record.ApprovedSimulation is { } builtDesign
+                        ? services.Registry.Find(builtDesign)?.Dataset ?? services.Dataset ?? builtDesign
+                        : services.Datasets is not null ? design.Simulation : services.Dataset ?? design.Simulation;
+                    return DesignGageKit(kind, format, record.NeedsJson, design, designDataset);
+                }
                 var loaded = PlantModelLoader.Load(record.DraftModelJson, services.Clock());
                 if (!loaded.IsValid) return Error(StatusCodes.Status409Conflict, "gage.draft_invalid", "The plan no longer validates. Ask the interviewer to compose and preview it again.");
                 string dataset = record.ApprovedSimulation is { } built
@@ -454,7 +464,6 @@ public static class WebApp
     internal static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(15);
     private const string KeepAliveEvent = ":";
 
-    private const string DesignKitMissing = "The demo guide, the Gage prompts and the Connect and Atlas briefs are not built for 3.0 designed plants in this version. Review plan lists the plant's tables and tags.";
 
     private static object View(WebServices services, InterviewRecord record, bool busy) =>
         InterviewView.Build(record, services.Library, services.Datasets is not null, services.Dataset, busy, services.Clock(), services.Designs);
@@ -841,25 +850,45 @@ public static class WebApp
             catch (RuntimeFailure failure) { return Failure(failure); }
         });
 
+        // Each download serves either engine: a 2.0 plant from its model as before, a 3.0
+        // plant from its design (DesignConnectSpec, DemoGuide.Design.cs).
         app.MapGet("/api/plants/{name}/connect-spec", (string name, string? format) => Download(services, name, model => format == "json"
             ? Results.Text(JsonSerializer.Serialize(PlantConnectSpec.Json(model), new JsonSerializerOptions(Json) { WriteIndented = true }), "application/json")
-            : Results.Text(PlantConnectSpec.Markdown(model), "text/markdown; charset=utf-8")));
+            : Results.Text(PlantConnectSpec.Markdown(model), "text/markdown; charset=utf-8"),
+            (_, design) => format == "json"
+                ? Results.Text(JsonSerializer.Serialize(DesignConnectSpec.Json(design, services.Registry.Find(name)?.Dataset ?? services.Dataset), new JsonSerializerOptions(Json) { WriteIndented = true }), "application/json")
+                : Results.Text(DesignConnectSpec.Markdown(design), "text/markdown; charset=utf-8")));
 
         app.MapGet("/api/plants/{name}/atlas-starter", (string name) => Download(services, name, model =>
         {
             var spec = JsonSerializer.SerializeToNode(PlantConnectSpec.Json(model), Json)!;
             return Results.Text(spec["atlas"]!.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), "application/json");
+        }, (_, design) =>
+        {
+            var spec = JsonSerializer.SerializeToNode(DesignConnectSpec.Json(design, services.Registry.Find(name)?.Dataset ?? services.Dataset), Json)!;
+            return Results.Text(spec["atlas"]!.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), "application/json");
         }));
 
         // The Gage kit of a built plant: prompts, and the Connect and Atlas briefs to hand Gage.
         app.MapGet("/api/plants/{name}/gage/{kind}", (string name, string kind, string? format) => Download(services, name, model =>
-            GageKit(kind, format, services, FindInterview(services, name)?.NeedsJson, model, services.Registry.Find(name)?.Dataset ?? services.Dataset)));
+            GageKit(kind, format, services, FindInterview(services, name)?.NeedsJson, model, services.Registry.Find(name)?.Dataset ?? services.Dataset),
+            (_, design) => DesignGageKit(kind, format, FindInterview(services, name)?.NeedsJson, design, services.Registry.Find(name)?.Dataset ?? services.Dataset)));
 
         app.MapGet("/api/plants/{name}/demo-guide", (string name, string? format) => Download(services, name, model =>
         {
             var interview = services.Interviews.ApprovedSimulations().Contains(name) ? FindInterview(services, name) : null;
             string? dataset = services.Registry.Find(name)?.Dataset ?? services.Dataset;
             var guide = DemoGuide.Build(services.DemoGuideTemplate, services.Library, interview?.NeedsJson, model, dataset, services.Clock());
+            return format == "html" ? Results.Text(guide.Html, "text/html; charset=utf-8") : Results.Text(guide.Markdown, "text/markdown; charset=utf-8");
+        }, (registration, design) =>
+        {
+            // The story moments and KPIs come from the plant's history so far, as the live plant wrote it.
+            var interview = services.Interviews.ApprovedSimulations().Contains(name) ? FindInterview(services, name) : null;
+            string? dataset = services.Registry.Find(name)?.Dataset ?? services.Dataset;
+            var now = services.Clock();
+            var through = registration.TagCursorUtc is { } cursor && cursor < now ? cursor : now;
+            var insight = services.Insights.Get(design, registration.ModelSha256, through);
+            var guide = DemoGuide.BuildDesign(design, interview?.NeedsJson, insight, dataset, now);
             return format == "html" ? Results.Text(guide.Html, "text/html; charset=utf-8") : Results.Text(guide.Markdown, "text/markdown; charset=utf-8");
         }));
     }
@@ -949,6 +978,24 @@ public static class WebApp
         }, Json, statusCode: StatusCodes.Status201Created);
     }
 
+    /// <summary>The Gage kit of a 3.0 design (a draft or a built plant), from the design: prompts, Connect brief, Atlas brief.</summary>
+    private static IResult DesignGageKit(string kind, string? format, string? needsJson, IndustrialDataSim.Core.Design.PlantDesign design, string? dataset)
+    {
+        IResult Markdown(string text, string suffix) => Results.File(System.Text.Encoding.UTF8.GetBytes(text), "text/markdown; charset=utf-8", $"{design.Simulation}-{suffix}.md");
+        switch (kind)
+        {
+            case "prompts":
+                var prompts = DemoGuide.DesignGagePrompts(design, dataset);
+                return format == "json" ? Results.Json(prompts, Json) : Markdown(DemoGuide.GagePromptsMarkdown(prompts, design.Simulation), "gage-prompts");
+            case "connect":
+                return Markdown(DemoGuide.DesignConnectBrief(design, needsJson, dataset), "gage-connect");
+            case "atlas":
+                return Markdown(DemoGuide.DesignAtlasBrief(design, needsJson, dataset), "gage-atlas");
+            default:
+                return Error(StatusCodes.Status404NotFound, "gage.unknown_kit", "The Gage kit has prompts, connect and atlas.");
+        }
+    }
+
     /// <summary>One part of the Gage kit, as a file to save: prompts (Markdown, or JSON with format=json), or the Connect or Atlas brief.</summary>
     private static IResult GageKit(string kind, string? format, WebServices services, string? needsJson, PlantModel model, string? dataset)
     {
@@ -1012,14 +1059,20 @@ public static class WebApp
         catch (RuntimeFailure failure) { return Failure(failure, StatusCodes.Status503ServiceUnavailable); }
     }
 
-    private static IResult Download(WebServices services, string name, Func<PlantModel, IResult> render)
+    /// <summary>A plant's download, rendered by <paramref name="render"/> for a 2.0 plant and by <paramref name="renderDesign"/> for a 3.0 plant.</summary>
+    private static IResult Download(WebServices services, string name, Func<PlantModel, IResult> render,
+        Func<PlantRegistration, IndustrialDataSim.Core.Design.PlantDesign, IResult> renderDesign)
     {
         try
         {
             var registration = services.Plants.Registration(name);
             if (registration is null) return Error(StatusCodes.Status404NotFound, "plant.not_admitted", "No plant with this name is registered in flow_data_sim.");
             if (registration.Engine == PlantEngines.Design)
-                return Error(StatusCodes.Status409Conflict, "plant.design_downloads_unavailable", DesignKitMissing);
+            {
+                var design = IndustrialDataSim.Core.Design.DesignLoader.Load(registration.ModelJson, registration.AnchorUtc);
+                if (!design.IsValid) return Error(StatusCodes.Status409Conflict, "plant.stored_model_invalid", "The stored design no longer validates with this version of the simulator.");
+                return renderDesign(registration, design.Design!);
+            }
             var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
             if (!loaded.IsValid) return Error(StatusCodes.Status409Conflict, "plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator.");
             return render(loaded.Model!);

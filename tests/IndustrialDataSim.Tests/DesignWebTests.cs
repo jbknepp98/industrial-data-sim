@@ -285,9 +285,16 @@ public class DesignWebTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal("design", approval["engine"]!.GetValue<string>());
         Assert.Contains("plantestdesign_work_orders", approval["tables"]!.AsArray().Select(t => t!.GetValue<string>()));
         Assert.Contains("plantestdesign_heats", approval["tables"]!.AsArray().Select(t => t!.GetValue<string>()));
-        // The Gage kit is not built for designs yet, and says so.
+        // The Gage kit of the draft comes from the design (phase 10): its stories, tables and tags.
         var kit = await web.Http.GetAsync($"/api/interviews/{id}/gage/prompts?format=json");
-        Assert.Equal((HttpStatusCode.Conflict, "gage.design_not_supported"), (kit.StatusCode, await ErrorCode(kit)));
+        Assert.Equal(HttpStatusCode.OK, kit.StatusCode);
+        var prompts = (await kit.Content.ReadFromJsonAsync<JsonArray>())!;
+        Assert.Equal("The bearing that keeps failing", prompts[0]!["title"]!.GetValue<string>());
+        Assert.Contains("plantestdesign_downtime_events", prompts[0]!["prompt"]!.GetValue<string>());
+        var connect = await web.Http.GetAsync($"/api/interviews/{id}/gage/connect");
+        Assert.Equal(HttpStatusCode.OK, connect.StatusCode);
+        Assert.Contains("`plantestdesign_heats`", await connect.Content.ReadAsStringAsync());
+        Assert.Contains("| `Roll.FM1.F3BearingVibMmS` |", await (await web.Http.GetAsync($"/api/interviews/{id}/gage/atlas")).Content.ReadAsStringAsync());
         // The chat shows the design tool's chip, never the tool results.
         Assert.Contains(view["messages"]!.AsArray(), m => m!["role"]!.GetValue<string>() == "tool" && m["text"]!.GetValue<string>() == InterviewTools.Activity(InterviewTools.DesignPlant));
         // The design's token use is stored on a notice row, which is bookkeeping and never shown.
@@ -389,10 +396,29 @@ public class DesignWebTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Null((await Get(web.Http, $"/api/interviews/{id}"))["approval"]);
             await WaitForState(web, name, "live", TimeSpan.FromMinutes(4));
 
-            // The plant browser and downloads say plainly they do not cover 3.0 plants yet.
-            var browse = await web.Http.GetAsync($"/api/browse/{name}");
-            Assert.Equal((HttpStatusCode.Conflict, "browse.design_plant_unsupported"), (browse.StatusCode, await ErrorCode(browse)));
-            Assert.Equal("plant.design_downloads_unavailable", await ErrorCode(await web.Http.GetAsync($"/api/plants/{name}/demo-guide")));
+            // The plant browser and downloads describe the plant from its design (phase 10).
+            string prefix = name.ToLowerInvariant() + "_";
+            var summary = await Get(web.Http, $"/api/browse/{name}");
+            Assert.Equal(("design", "Corpus Christi Works"), (summary["engine"]!.GetValue<string>(), summary["site"]!["name"]!.GetValue<string>()));
+            Assert.Equal(["Melt Shop", "Slab Caster", "Hot Strip Mill"], summary["areas"]!.AsArray().Select(a => a!["name"]!.GetValue<string>()));
+            Assert.Contains(summary["flows"]!.AsArray(), f => f!["id"]!.GetValue<string>() == "tap_ladles" && f["material"]!.GetValue<string>() == "liquid_steel");
+            Assert.NotEmpty(summary["stories"]![0]!["moments"]!.AsArray());
+            var overview = await Get(web.Http, $"/api/browse/{name}/overview");
+            Assert.True(overview["counts"]!["heats"]!.GetValue<long>() > 0);
+            Assert.NotEmpty(overview["states"]!.AsArray());
+            Assert.NotEmpty(overview["insight"]!["kpis"]!.AsArray());
+            Assert.Null(overview["insightProblem"]);
+            var tables = (await web.Http.GetFromJsonAsync<JsonArray>($"/api/browse/{name}/tables"))!;
+            Assert.Contains(tables, t => t!["name"]!.GetValue<string>() == prefix + "heats" && t["rows"]!.GetValue<long>() > 0);
+            var rows = await Get(web.Http, $"/api/browse/{name}/tables/{prefix}heats/rows?sort=tapped_utc");
+            Assert.Equal("heat_id", rows["columns"]![0]!.GetValue<string>());
+            var series = await Get(web.Http, $"/api/browse/{name}/series");
+            Assert.Contains(series["lines"]![0]!["equipment"]!.AsArray(), e => e!["id"]!.GetValue<string>() == "EAF1");
+            var guide = await web.Http.GetAsync($"/api/plants/{name}/demo-guide");
+            Assert.Equal(HttpStatusCode.OK, guide.StatusCode);
+            Assert.Contains("**The reveal:**", await guide.Content.ReadAsStringAsync());
+            Assert.Contains($"`{prefix}heats`", await (await web.Http.GetAsync($"/api/plants/{name}/gage/connect")).Content.ReadAsStringAsync());
+            Assert.Contains("\"engine\": \"design\"", await (await web.Http.GetAsync($"/api/plants/{name}/connect-spec?format=json")).Content.ReadAsStringAsync());
 
             var removed = await web.Http.DeleteAsync($"/api/plants/{name}?confirm=true&deleteDataset=true");
             Assert.Equal(HttpStatusCode.OK, removed.StatusCode);

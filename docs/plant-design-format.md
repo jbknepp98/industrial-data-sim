@@ -716,7 +716,7 @@ most 8 errors are reported per formula.
 | `design.formula.syntax` | the text is not a formula (unclosed parenthesis, `=` for `==`, `2mm` for `2 [mm]`) |
 | `design.formula.unknown_reference` | a name, tag, id, column, event field or text value the design does not have, or a reference not available in this field; suggests the closest declared name |
 | `design.formula.type` | wrong kind (text where a number is needed, an integer column given a fraction) or wrong arguments |
-| `design.formula.unit` | incompatible units (`degC + bar`), an unknown bracket unit, a plain number used as a duration |
+| `design.formula.unit` | incompatible units (`degC + bar`), an unknown bracket unit, a plain number used as a duration. When the only difference is a count unit (`h/each` where `h` is needed: a count in the denominator that still carries `each`), the message names both units, says how to divide by a count (`x / (n / 1 [each])`, or multiply by `1 [each]`; a bracket unit always follows a number) and gives the rewritten formula |
 | `design.formula.cycle` | signals read each other at the same instant; the message lists the whole cycle |
 | `design.formula.budget` | a size limit above was exceeded |
 | `design.formula.runtime` | (engine, at run time) the formula failed without an `else` fallback |
@@ -774,6 +774,26 @@ against a small catalog with these names; "needs" and "context" follow the table
 | biologics | deviation text (text; rule deviations on quality.result:br_ph) | `event.passed ? 'none' : 'Batch ' + event.lot + ' pH out of limits'` |
 | biologics | hold release (duration; event quality.result:br_ph) | `weighted(4h, 3, 24h, 1)` |
 <!-- formula-examples:end -->
+
+## What the views read (phase 10)
+
+The plant browser, the demo guide, the Gage prompts and the Connect and Atlas briefs of a
+built plant are built from its design; nothing in them is fixed by industry. What each
+field feeds:
+
+| Field | Shown as |
+| --- | --- |
+| `site.name`, `site.industry`, `site.description` | The Summary's opening paragraph and the guide's first lines, in the design's own words |
+| `areas`, `assets` (`type`, `parent`, `states[].category`) | Flow rows and timeline lanes per area; each asset's LED from its current state's category; the Atlas brief's areas and assets by type |
+| `buffers`, `materials`, `operations[].produces` | The tanks between assets with their fill, and the labels of the moving tokens (the buffer's material, else what the area's assets produce) |
+| `tables.domain` (`key`, column names), `rules` | The Tables view, the Connect brief's topics and record templates (`[HeatId]` from `heat_id`), and the references: a column named like another table's key, or set by a rule to `latest('t', 'key', …)` or to `event.asset`, `event.downtime`, `event.workOrder`, `event.lot`, `event.inputLot` |
+| `signals` (`tag`, `asset`, `name`, `unit`) | Time series groups (area, asset), the flow's live value per asset, the Atlas brief's sensors |
+| `kpis` (`name`, `unit`, `expect`) | Key numbers (value from an offline run, the `expect` band beside it) and a Gage prompt |
+| `stories` (`title`, `pitch`, `audienceLink`, `events[].kind`, `target`, `reveals`) | The guide's walk-through (each event's time, the `reveals` text, its tags and rows), the red herring and the reveal, the timeline's purple markers, one Gage prompt per story. Write `reveals` for every event the presenter should explain |
+
+Core tables are read only through their industry-neutral columns (`downtime_events`:
+asset, area, category, reason, failure, start, end; `asset_states`: asset, state,
+category, start).
 
 ## Partial validation (staged designs)
 

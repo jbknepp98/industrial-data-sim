@@ -53,8 +53,10 @@ pipeline](#30-the-ai-design-pipeline-phase-8)). Phase 9 puts it on the page: **+
 plant always starts a 3.0 design interview**, which designs, reviews, previews,
 approves and rebuilds 3.0 plants, and a Designs view lists every saved design and
 starts a new plant from one ([the 3.0 interview and page](#30-the-interview-and-page-phase-9)).
-2.0 plants keep their own interview. The plant browser's Summary, Time series and
-Tables, the demo guide and the Gage kit still cover only 2.0 plants (Phase 10).
+2.0 plants keep their own interview. Phase 10 builds the plant browser's Summary, Time
+series and Tables, the demo guide, the Gage prompts and the Connect and Atlas briefs of a
+3.0 plant from its design ([views, guide and briefs from the
+design](#30-views-guide-and-briefs-from-the-design-phase-10)); 2.0 plants keep theirs.
 
 ## Commands
 
@@ -1588,12 +1590,11 @@ units plus the shared core tables, tags grouped by equipment with units, ranges 
 sample periods, quality checks, KPIs and stories with their moments in UTC. Every word
 comes from the design.
 
-The Gage kit (`/api/interviews/{id}/gage/*`) answers `gage.design_not_supported` for a
-design draft, the plant downloads (demo guide, Connect spec, Atlas starter, Gage kit)
-answer `plant.design_downloads_unavailable` for a design plant, and the plant browser
-answers `browse.design_plant_unsupported` (409) for a design plant: those views are
-built from the design in Phase 10. `describe_plant` describes a design plant's site,
-areas, equipment, tables and tag count.
+Since Phase 10 the Gage kit, the plant downloads and the plant browser serve design
+plants too (the 409 answers `gage.design_not_supported`,
+`plant.design_downloads_unavailable` and `browse.design_plant_unsupported` are gone; see
+the next part). `describe_plant` describes a design plant's site, areas, equipment,
+tables and tag count.
 
 **Long turns.** A design takes 10 to 30 minutes inside one turn. Nothing times out: the
 turn runs in the background and is stored whatever happens to the request; the event
@@ -1632,6 +1633,91 @@ and remove all behaved as above; details in the phase 9 plan's implementation no
 system names the record and for held product in the industry's words (heat_holds,
 batch_deviations, quality_holds); a service plant such as a data hall has no table for
 held product (a Phase 8 data-center review flagged a generic `holds` table).
+
+## 3.0: views, guide and briefs from the design (phase 10)
+
+Everything that describes a built 3.0 plant works from its design and its own data, never
+from the 2.0 fixed tables or the storyline library, and has no industry words of its own.
+Every endpoint branches on the registry's engine first, so a 2.0 plant (Gallo) is served by
+exactly the code it was before.
+
+**What the views read.**
+
+| View | Reads |
+| --- | --- |
+| `GET /api/browse/{name}` (Summary) | The design: site (name, industry, description in its own words), the interview's audience, areas with their assets (type, parent, states with categories, materials their operations produce), buffers (material, unit, capacity, from, to), materials, KPIs with their `expect` band, stories with their moments (planned times, the asset each acts on), every tag's asset and unit, counts. `engine: "design"` tells the page which Summary to draw |
+| `GET /api/browse/{name}/overview` | Historian: every tag's latest value. Postgres (core tables, industry-neutral columns): row counts per table, the newest 500 `downtime_events` (asset, area, category planned/unplanned, reason, failure, start, end) and each asset's current row in `asset_states` (`DISTINCT ON (asset_id)`). The **insight** (below): KPI values, buffer levels, each area's utilization and downtime, each asset's state, the story moments with the time each actually showed and the rows it wrote. A failed insight is reported in `insightProblem`; the rest is still shown |
+| `GET /api/browse/{name}/series` | The design's tags grouped by area (`lines`) and asset (`equipment`), tags without an asset under `plantTags`, in the same shape as a 2.0 plant so the Time series view serves both; `measure` is the tag's name with its unit |
+| `GET /api/browse/{name}/tables`, `…/rows` | The tables the runtime created (`DesignConnectSpec.Tables`: core then domain, natural key first, standard columns last), with row counts; rows paged and searched exactly as for 2.0 |
+| `GET /api/plants/{name}/connect-spec[?format=json]`, `…/atlas-starter` | `DesignConnectSpec`: every table with columns (type, unit, description), key, references and its incremental query; the record templates; the Atlas starter |
+| `GET /api/plants/{name}/demo-guide[?format=html]` | The design's stories and the insight (below) |
+| `GET /api/plants/{name}/gage/{prompts\|connect\|atlas}`, `GET /api/interviews/{id}/gage/…` | The design (a draft's kit uses the names the plant gets when built) |
+
+**The insight** (`Web/DesignInsights.cs`). KPIs, buffer levels and when each story moment
+showed are not stored anywhere, so the page runs the design offline from the plant start
+to the delivery point (min(tag cursor, now)) with the stored anchor, which reproduces
+exactly the history the live plant wrote. The result is cached per plant for 5 minutes,
+keyed by simulation, model hash and anchor (a rebuilt plant never reads the old one);
+concurrent readers wait for one computation. Cost: the whole history each time (about
+3 s for 30 days of the steel example in tests), growing with the plant's age; the
+Summary refreshes every 15 s and reads the cache.
+
+**The Summary page** has the 2.0 layout: a paragraph in the plant's own words (the site's
+description, what it makes from the audience, areas and assets, materials, rows so far
+from its own domain tables, its stories and when the latest moment showed, how many
+assets run now), key numbers (KPI values with the expected band, downtime events and work
+orders, days of history), the process flow, the timeline, the stories with their moments
+and the records so far. **Flow:** one row per area; its assets in flow order with each
+buffer between the asset that fills it and the one that draws from it (a buffer that
+feeds the next area closes the row, labeled with it), the buffer drawn as a tank with its
+fill from the insight, each asset with its state LED (category: running green, starved,
+blocked or setup amber, down or maintenance red, else grey), its first live number tag
+and a purple badge counting its story moments. Tokens move along a row while any of its
+assets runs, labeled by the material on the move (`liquid steel`, `slab`; `seed culture`)
+or, in an area without material buffers, by what its assets serve judged by their tags'
+units (`power`, `flow`, else the area's process). **Timeline:** one lane per area with
+unplanned downtime red, planned work amber and story moments purple (at the time each
+showed; moments still to come hollow, the axis extended up to three days ahead); moments
+on no asset get a Site lane. Light and dark themes and phone width as the rest of the page.
+
+**The demo guide** (`DemoGuide.BuildDesign`): who is in the room (the interview's
+audience in the user's words), where the data is (Dataset, tables by name), the KPIs so
+far with their expected bands, and per story its pitch, why it matters to this audience,
+a numbered walk-through of its moments in time order (time, what happens in the story's
+own words, which tags to trend and which rows to open; moments not reached yet are marked
+still to come), then **the red herring** and **the reveal** spelled out with the tag to
+trend from the hidden cause's start. Every table, tag and row named exists in the plant.
+
+**Gage kit.** Prompts: one per story (the asset most of its moments act on, its tags,
+downtime_events and work_orders; expect the stops, the first signal and the cause), the
+KPIs, a stop-to-work-order trace, two of the domain tables. Connect brief: the Historian
+connector for the plant's Dataset and the PostgreSQL connector with one query topic per
+table (core and domain, each with its references), then template topics: each domain
+table's row by its key (`Plant/heats/Record/[HeatId]`) and the properties Atlas binds.
+Atlas brief: site, areas, assets with their type (and parent), one sensor per tag with its
+unit under its asset (or the site), materials and people, and the query properties: an
+asset's open work orders, downtime, state history and its rows in every domain table that
+references assets; an area's downtime; a material's lots; a person's assigned work orders.
+
+**References** (foreign keys, `DesignConnectSpec`): the core tables' fixed relationships
+(`work_orders.asset_id` → assets, `work_orders.downtime_id` → downtime_events, …); then for
+a domain column, in order: a rule sets it to `latest('t', 'its_key', …)` of another table's
+key; its name is the key of exactly one other table (`heat_id` → heats); a rule sets it to
+exactly an event field that carries a core key (`event.asset` → assets, `event.downtime`,
+`event.workOrder`, `event.lot`, `event.inputLot`).
+
+**Pipeline hardening in this phase.** A KPI that still fails validation after the signals
+stage's two repairs is dropped instead of failing the design: nothing references a KPI (no
+formula, rule, story target or quality check can name one, and the engine never evaluates
+KPIs while a plant runs), so the stage is checked again without it and accepted. The drop
+is recorded in a stage row (input `mode: "kpis_dropped"` with each KPI's id, name and
+errors; not counted as a model call), in the progress text ("done, without 1 KPI it could
+not fix (name)"), and as a **minor** finding (source `pipeline`, owner stage signals) that
+is stored with the review and shown to the reviewer. A stage with any other error still
+fails. The `design.formula.unit` message for a count left in a ratio (h/each where h is
+needed) now says what the formula gives and what the field needs, that the count still
+carries its unit, how to divide by a count (`x / (n / 1 [each])`, or multiply by
+`1 [each]`; a bracket unit always follows a number) and gives the rewritten formula.
 
 ## 3.0 engine
 

@@ -352,7 +352,8 @@ internal sealed partial class FormulaBinder
                 if (b.IsCancelled && a.IsDimensionless) return (left, new RetypeNode(FormulaType.Number(a, r.IsInteger), right), FormulaType.Number(a, integer));
                 if (!a.SameDimension(b))
                 {
-                    Error("design.formula.unit", column, $"{Capitalize(what)} must measure the same kind of quantity, but got {a.Explain()} and {b.Explain()}. Convert with a factor that has units, for example 0.62 [kA/MW].");
+                    Error("design.formula.unit", column, $"{Capitalize(what)} must measure the same kind of quantity, but got {a.Explain()} and {b.Explain()}. " +
+                        (CountHint(b, a, null) ?? CountHint(a, b, null) ?? "Convert with a factor that has units, for example 0.62 [kA/MW]."));
                     return null;
                 }
                 var converted = Convert(right, a);
@@ -373,7 +374,8 @@ internal sealed partial class FormulaBinder
     /// number takes the field's unit (minutes for a duration); a dimensionless result is
     /// accepted as-is by a %, ratio, count or unknown unit; any other unit must convert.
     /// </summary>
-    public FormulaNode Coerce(FormulaNode node, FormulaExpectation expected)
+    /// <param name="bodyText">The text of the formula being coerced (without an else fallback), for a concrete rewrite in a unit message; null for none.</param>
+    public FormulaNode Coerce(FormulaNode node, FormulaExpectation expected, string? bodyText = null)
     {
         if (IsPoison(node)) return node;
         var type = node.Type;
@@ -403,8 +405,37 @@ internal sealed partial class FormulaBinder
         if (!unit.SameDimension(target))
             return Error("design.formula.unit", 1, expected.Duration
                 ? $"This formula gives {unit.Explain()}, but {expected.Description} needs a duration such as 20m or 2h."
-                : $"This formula gives {unit.Explain()}, but {expected.Description} needs {target.Explain()}. Convert with a factor that has units, for example 0.62 [kA/MW].");
+                : $"This formula gives {unit.Explain()}, but {expected.Description} needs {target.Explain()}. " +
+                  (CountHint(unit, target, bodyText) ?? "Convert with a factor that has units, for example 0.62 [kA/MW]."));
         return Convert(node, target);
+    }
+
+    /// <summary>
+    /// The fix when <paramref name="unit"/> differs from <paramref name="target"/> only by one
+    /// count unit (each, cells): a ratio such as hours per failure keeps h/each when the count
+    /// carries its unit. Says which unit is left over and how to cancel it in the form the
+    /// language accepts (a bracket unit always follows a number: 1 [each]), with a rewrite of
+    /// <paramref name="bodyText"/> when given. Null when the units differ in another way.
+    /// </summary>
+    internal static string? CountHint(FormulaUnit unit, FormulaUnit target, string? bodyText)
+    {
+        foreach (var term in unit.Terms.Where(t => t.Atom.Coarse == IndustrialDataSim.Core.Design.UnitDimension.Count && Math.Abs(t.Exponent) == 1))
+        {
+            var without = FormulaUnit.Divide(unit, FormulaUnit.Power(FormulaUnit.Of(term.Atom), term.Exponent));
+            if (!without.SameDimension(target)) continue;
+            string count = term.Atom.Symbol;
+            string body = bodyText is null ? "" : bodyText.Trim();
+            bool rewrite = body.Length is > 0 and <= 200;
+            return term.Exponent < 0
+                ? $"It is {without.Explain()} per {count}: the count in the denominator still carries the unit {count}. " +
+                  $"To divide by a count, divide by it as a plain number: put the count over 1 [{count}], for example x / (n / 1 [{count}]), " +
+                  $"or multiply the whole result by 1 [{count}]. A unit in brackets always follows a number: write 1 [{count}], never [{count}] alone." +
+                  (rewrite ? $" Rewrite: ({body}) * 1 [{count}]" : "")
+                : $"It is {without.Explain()} times {count}: the result still carries the count unit {count}. Divide it by 1 [{count}] to make the count a plain number. " +
+                  $"A unit in brackets always follows a number: write 1 [{count}], never [{count}] alone." +
+                  (rewrite ? $" Rewrite: ({body}) / 1 [{count}]" : "");
+        }
+        return null;
     }
 
     public static string Capitalize(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];

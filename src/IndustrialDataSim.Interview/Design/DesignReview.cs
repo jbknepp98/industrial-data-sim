@@ -242,7 +242,7 @@ public static class DesignReview
         text.AppendLine(string.Join(", ", DesignCoreTables.All.Select(t => t.Name)) + ". A story or rule that names one of these is not naming a missing table.").AppendLine();
         text.AppendLine("# Preview of a run from the start of the history to 24 hours after now").AppendLine();
         text.AppendLine(preview.Summary()).AppendLine();
-        text.AppendLine("# Problems the engine found in the preview (always blocking)").AppendLine();
+        text.AppendLine("# Problems the engine and the service found (blocking unless severity is minor; source pipeline: a KPI the signals stage could not fix was dropped from the design above)").AppendLine();
         text.AppendLine(engineFindings.Count == 0 ? "None." : new JsonArray(engineFindings.Select(f => (JsonNode)f.ToJson()).ToArray()).ToJsonString());
         text.AppendLine().AppendLine($"Review the design against the rubric and call {DesignPrompts.ReviewToolName}.");
         return text.ToString();

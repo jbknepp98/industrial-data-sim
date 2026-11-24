@@ -561,6 +561,17 @@ label.pick:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 .sum-flow .line-label { font: 600 13px var(--display); fill: var(--ink); }
 .sum-flow .line-meta { font: 500 11px var(--mono); fill: var(--muted); }
 .sum-flow .paused { font: 600 11px var(--display); fill: var(--change); }
+/* 3.0 designed plants: buffers with their fill, and tokens labeled by what moves */
+.sum-flow .buffer .tank { fill: var(--bg); stroke: var(--rule); stroke-width: 1.5; }
+.sum-flow .buffer .level { fill: color-mix(in srgb, var(--brand) 55%, transparent); }
+.sum-flow .buffer .val { font-size: 10px; fill: var(--ink); }
+.sum-flow .token rect { fill: var(--brand); }
+.sum-flow .token text { font: 600 9.5px var(--display); fill: #fff; }
+.sum-kpi b .unit { font: 500 13px var(--body); color: var(--muted); letter-spacing: 0; }
+.sum-moments { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: 12.5px; }
+.sum-moments .mk { display: inline-block; font: 600 10.5px var(--display); padding: 1px 7px; border-radius: 99px; background: color-mix(in srgb, var(--maint) 16%, transparent); color: var(--maint); }
+.sum-moments .mk.red_herring { background: color-mix(in srgb, var(--change) 18%, transparent); color: var(--change); }
+.sum-moments .mk.fail { background: color-mix(in srgb, var(--down) 16%, transparent); color: var(--down); }
 
 .sum-tl { display: grid; gap: 10px; }
 .sum-tl-row { display: grid; grid-template-columns: 130px 1fr; gap: 12px; align-items: center; }
@@ -573,6 +584,7 @@ label.pick:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 .sum-tl-row .ev.down { background: var(--down); }
 .sum-tl-row .ev.planned { background: var(--change); width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; }
 .sum-tl-row .ev.story { background: var(--maint); width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; z-index: 1; }
+.sum-tl-row .ev.story.ahead { background: var(--bg); box-shadow: inset 0 0 0 2px var(--maint), 0 0 0 2px var(--bg); }
 .sum-tl-row .tip { position: absolute; bottom: 135%; transform: translateX(-50%); white-space: nowrap; font-size: 12px; background: var(--ink); color: var(--bg); padding: 5px 9px; border-radius: 6px; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 3; }
 .sum-tl-row .ev:hover + .tip, .sum-tl-row .ev:focus + .tip { opacity: 1; }
 

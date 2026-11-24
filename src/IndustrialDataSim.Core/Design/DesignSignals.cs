@@ -107,7 +107,8 @@ public sealed class DesignSignals : ISignalSource
         return new DateTimeOffset(ticks, TimeSpan.Zero);
     }
 
-    internal static DesignTag TagOf(DesignSignal signal) => new(signal.Tag,
+    /// <summary>The tag a signal publishes (name, value type, unit, grid, asset, range, description); no run needed.</summary>
+    public static DesignTag TagOf(DesignSignal signal) => new(signal.Tag,
         signal.Type switch { SignalType.Text => "string", SignalType.Boolean => "boolean", _ => "number" },
         signal.Unit, signal.Sample, signal.Asset, signal.Minimum, signal.Maximum, signal.Name);
 }

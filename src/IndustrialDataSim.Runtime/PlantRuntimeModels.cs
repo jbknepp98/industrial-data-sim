@@ -188,33 +188,11 @@ public sealed class DesignRuntimeModel(PlantDesign design) : IPlantRuntimeModel
         return new RuntimeRun(run.Changes, new Signals(new DesignSignals(run)), captured);
     }
 
-    /// <summary>The Postgres type of a design column type.</summary>
-    public static string PostgresType(ColumnType type) => type switch
-    {
-        ColumnType.Text => "text",
-        ColumnType.Number => "numeric",
-        ColumnType.Integer => "bigint",
-        ColumnType.Boolean => "boolean",
-        ColumnType.Timestamp => "timestamptz",
-        _ => throw new ArgumentOutOfRangeException(nameof(type), "Unknown column type.")
-    };
+    /// <summary>The Postgres type of a design column type (<see cref="DesignConnectSpec.PostgresType"/>).</summary>
+    public static string PostgresType(ColumnType type) => DesignConnectSpec.PostgresType(type);
 
-    /// <summary>Core tables then domain tables, each with its natural key first (not nullable).</summary>
-    private static IReadOnlyList<PlantTable> BuildTables(PlantDesign design)
-    {
-        var result = new List<PlantTable>();
-        foreach (var core in DesignCoreTables.All)
-            result.Add(new PlantTable(core.Name, core.Description, core.Columns
-                .Select((c, i) => new PlantColumn(c.Name, PostgresType(c.Type), Nullable: i != 0)).ToList()));
-        foreach (var domain in design.Tables.Domain)
-        {
-            var key = domain.Columns.First(c => c.Name == domain.Key);
-            var columns = new List<PlantColumn> { new(key.Name, PostgresType(key.Type), Nullable: false) };
-            columns.AddRange(domain.Columns.Where(c => c.Name != domain.Key).Select(c => new PlantColumn(c.Name, PostgresType(c.Type))));
-            result.Add(new PlantTable(domain.Name, domain.Description, columns));
-        }
-        return result;
-    }
+    /// <summary>Core tables then domain tables, each with its natural key first (not nullable); one definition shared with the Connect spec.</summary>
+    private static IReadOnlyList<PlantTable> BuildTables(PlantDesign design) => DesignConnectSpec.PlantTables(design);
 
     /// <summary>Maps runtime tags to the design's tags by name.</summary>
     private sealed class Signals(DesignSignals signals) : IRuntimeSignals

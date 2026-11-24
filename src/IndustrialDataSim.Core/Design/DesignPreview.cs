@@ -128,6 +128,15 @@ public static class DesignPreview
     }
 
     /// <summary>
+    /// Each KPI at the run's end, or why it has no value. Cheap next to <see cref="Build"/>
+    /// (no tag range check): the plant browser and the demo guide use it on a live plant.
+    /// </summary>
+    public static IReadOnlyList<DesignPreviewKpi> Kpis(DesignRun run) => BuildKpis(run);
+
+    /// <summary>Utilization, planned and unplanned downtime hours and failures per area over the run.</summary>
+    public static IReadOnlyList<DesignPreviewArea> Areas(DesignRun run) => BuildAreas(run);
+
+    /// <summary>
     /// Rule writes grouped by the event that caused them (instant, event and table): the same
     /// key written more than once, or inserts by different rules whose rows are identical
     /// apart from the key (a duplicated rule with an id() key). Columns holding the row's own

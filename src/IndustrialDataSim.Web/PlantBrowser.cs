@@ -41,10 +41,12 @@ public sealed class BrowseRefusal(int status, string code, string message) : Exc
 /// Read-only views of one page-built plant for the page's plant browser:
 /// a summary from its model and registration, its own tables with row counts,
 /// and pages of rows. Every query runs in a read-only transaction with a
-/// 5-second timeout; table and column names come only from PlantSchema, and
-/// every value from the browser is a parameter.
+/// 5-second timeout; table and column names come only from PlantSchema (2.0)
+/// or the plant's design (3.0, PlantBrowser.Design.cs), and every value from
+/// the browser is a parameter. Each view branches on the registry's engine
+/// first, so a 2.0 plant is served by exactly the code it always was.
 /// </summary>
-public sealed class PlantBrowser(WebServices services, PlantHostingService hosting)
+public sealed partial class PlantBrowser(WebServices services, PlantHostingService hosting)
 {
     public const int PageSize = 200;
     public const int MaxSearchLength = 100;
@@ -58,16 +60,14 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
     private static BrowseRefusal NotFound() =>
         new(404, "browse.not_found", "No plant with this name was built on this page. Pick one from the Plants list.");
 
-    /// <summary>The registration and loaded model of a plant this page built.</summary>
-    public (PlantRegistration Registration, PlantModel Model) Find(string simulation)
+    /// <summary>The registration of a plant this page built (either engine).</summary>
+    private PlantRegistration Registration(string simulation) => PagePlants.Find(services, simulation) ?? throw NotFound();
+
+    /// <summary>The registration and loaded 2.0 model of a plant this page built.</summary>
+    public (PlantRegistration Registration, PlantModel Model) Find(string simulation) => Find(Registration(simulation));
+
+    private static (PlantRegistration Registration, PlantModel Model) Find(PlantRegistration registration)
     {
-        var registration = PagePlants.Find(services, simulation) ?? throw NotFound();
-        // The browser's Summary, Time series and Tables read the 2.0 model; the views built
-        // from a 3.0 design come with the downstream views (plan phase 10). Say so plainly.
-        if (registration.Engine == PlantEngines.Design)
-            throw new BrowseRefusal(409, "browse.design_plant_unsupported",
-                $"{simulation} is a 3.0 designed plant. This version shows its status and delivery on the Plants list, but not yet its Summary, Time series or Tables: " +
-                $"query its tables (prefix {registration.TablePrefix}) in flow_data_sim or its tags in its Dataset in Timebase Explorer.");
         var loaded = PlantModelLoader.Load(registration.ModelJson, registration.AnchorUtc);
         if (!loaded.IsValid)
             throw new BrowseRefusal(409, "plant.stored_model_invalid", "The stored model no longer validates with this version of the simulator.");
@@ -76,7 +76,9 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
 
     public object Summary(string simulation)
     {
-        var (registration, model) = Find(simulation);
+        var found = Registration(simulation);
+        if (found.Engine == PlantEngines.Design) return DesignSummary(found);
+        var (registration, model) = Find(found);
         var entry = services.Registry.Find(simulation);
         string? dataset = entry?.Dataset ?? services.Dataset;
         var failureModes = model.Maintenance.FailureModes.ToDictionary(f => f.Code, StringComparer.Ordinal);
@@ -157,7 +159,9 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
     /// <summary>Every table of the plant with its columns and row counts (one query).</summary>
     public IReadOnlyList<object> Tables(string simulation)
     {
-        var (_, model) = Find(simulation);
+        var found = Registration(simulation);
+        if (found.Engine == PlantEngines.Design) return DesignTables(found);
+        var (_, model) = Find(found);
         var tables = PlantSchema.TablesFor(model);
         // Identifiers come from PlantSchema; the index is a literal integer.
         string sql = string.Join(" UNION ALL ", tables.Select((t, i) =>
@@ -177,13 +181,23 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
 
     private static IEnumerable<PlantColumn> Columns(PlantTable table) => table.Columns.Concat(PlantSchema.StandardColumns);
 
+    private static BrowseRefusal UnknownTable(string simulation, string table) =>
+        new(404, "browse.unknown_table", $"{simulation} has no table named {table}. Pick one from its table list.");
+
     /// <summary>One page of a table's rows, newest first by default.</summary>
     public object Rows(string simulation, string table, string? sort, string? dir, string? q, bool deleted, int page)
     {
-        var (_, model) = Find(simulation);
-        var plantTable = PlantSchema.TablesFor(model).FirstOrDefault(t => PlantSchema.PhysicalName(model, t.Purpose) == table)
-            ?? throw new BrowseRefusal(404, "browse.unknown_table", $"{simulation} has no table named {table}. Pick one from its table list.");
-        var columns = Columns(plantTable).ToList();
+        var found = Registration(simulation);
+        List<PlantColumn> columns;
+        if (found.Engine == PlantEngines.Design)
+            columns = DesignColumns(found, table);
+        else
+        {
+            var (_, model) = Find(found);
+            var plantTable = PlantSchema.TablesFor(model).FirstOrDefault(t => PlantSchema.PhysicalName(model, t.Purpose) == table)
+                ?? throw UnknownTable(simulation, table);
+            columns = Columns(plantTable).ToList();
+        }
 
         string sortColumn = string.IsNullOrEmpty(sort) ? "row_version" : sort;
         if (columns.All(c => c.Name != sortColumn))
@@ -243,7 +257,9 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
     /// <summary>The plant's tags grouped by line and machine, and the time range that has data.</summary>
     public object Series(string simulation)
     {
-        var (registration, model) = Find(simulation);
+        var found = Registration(simulation);
+        if (found.Engine == PlantEngines.Design) return DesignSeries(found);
+        var (registration, model) = Find(found);
         var tags = TagsOf(model);
         object Tag(PlantTag t) => new { name = t.Name, measure = t.Measure, valueType = t.ValueType };
         return new
@@ -275,8 +291,11 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
     /// <summary>Up to 4 of the plant's tags between start and end, each thinned to at most 1,000 points.</summary>
     public async Task<object> Trend(string simulation, IReadOnlyList<string> tagNames, DateTimeOffset? start, DateTimeOffset? end, CancellationToken stop)
     {
-        var (registration, model) = Find(simulation);
-        var tags = TagsOf(model).ToDictionary(t => t.Name, StringComparer.Ordinal);
+        var registration = Registration(simulation);
+        // Name → (measure, value type) of every tag the plant publishes, from its own engine's model.
+        var tags = registration.Engine == PlantEngines.Design
+            ? DesignTagInfo(registration)
+            : TagsOf(Find(registration).Model).ToDictionary(t => t.Name, t => (t.Measure, t.ValueType), StringComparer.Ordinal);
         var requested = tagNames.Distinct(StringComparer.Ordinal).ToList();
         if (requested.Count is < 1 or > MaxTrendTags)
             throw new BrowseRefusal(400, "browse.bad_tags", $"Pick 1 to {MaxTrendTags} tags for one trend.");
@@ -309,11 +328,11 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
             end = to,
             tags = series.Select(s =>
             {
-                var tag = tags[s.Tag];
-                var (points, thinned) = TrendThinning.Thin(s.Points, from, to, tag.ValueType);
+                var (measure, valueType) = tags[s.Tag];
+                var (points, thinned) = TrendThinning.Thin(s.Points, from, to, valueType);
                 return new
                 {
-                    name = s.Tag, measure = tag.Measure, valueType = tag.ValueType,
+                    name = s.Tag, measure, valueType,
                     points = points.Select(p => new object[] { p.Time.UtcDateTime, p.Value }),
                     rawPoints = s.Points.Count,
                     thinned
@@ -334,25 +353,12 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
     /// </summary>
     public async Task<object> Overview(string simulation, CancellationToken stop)
     {
-        var (registration, model) = Find(simulation);
+        var found = Registration(simulation);
+        if (found.Engine == PlantEngines.Design) return await DesignOverview(found, stop);
+        var (registration, model) = Find(found);
         var tags = TagsOf(model);
         var end = DataEnd(registration);
-        var start = end.AddMinutes(-15) < registration.StartUtc ? registration.StartUtc : end.AddMinutes(-15);
-
-        Dictionary<string, object?>? now = null;
-        string? nowProblem = null;
-        string? dataset = DatasetOf(simulation);
-        if (dataset is not null && services.HistorianReader is not null && start < end)
-        {
-            try
-            {
-                using var historian = services.HistorianReader();
-                var series = await historian.ReadTagData(dataset, tags.Select(t => t.Name).ToList(), start, end, stop);
-                now = series.Where(s => s.Points.Count > 0).ToDictionary(s => s.Tag, s => (object?)new object[] { s.Points[^1].Time.UtcDateTime, s.Points[^1].Value }, StringComparer.Ordinal);
-            }
-            catch (RuntimeFailure failure) { nowProblem = failure.Message; }
-        }
-        else nowProblem = "The page has no Historian connection, so live values are not shown.";
+        var (now, nowProblem) = await LatestValues(registration, tags.Select(t => t.Name).ToList(), end, stop);
 
         var counts = Tables(simulation).Select(t => JsonSerializer.SerializeToNode(t)!).ToDictionary(t => t["purpose"]!.GetValue<string>(), t => t["rows"]!.GetValue<long>());
         string downtime = Quote(PlantSchema.PhysicalName(model, "downtimeevents"));
@@ -370,6 +376,26 @@ public sealed class PlantBrowser(WebServices services, PlantHostingService hosti
                 startUtc = Cell(r[6]), endUtc = Cell(r[7])
             })
         };
+    }
+
+    /// <summary>
+    /// Every tag's latest value over the last 15 minutes before <paramref name="end"/> (one
+    /// Historian read; Historian returns the value in force at the start, so a tag that has
+    /// not changed lately still has one), or why there are none.
+    /// </summary>
+    private async Task<(Dictionary<string, object?>? Now, string? Problem)> LatestValues(PlantRegistration registration, IReadOnlyList<string> tagNames, DateTimeOffset end, CancellationToken stop)
+    {
+        var start = end.AddMinutes(-15) < registration.StartUtc ? registration.StartUtc : end.AddMinutes(-15);
+        string? dataset = DatasetOf(registration.Simulation);
+        if (dataset is null || services.HistorianReader is null || start >= end)
+            return (null, "The page has no Historian connection, so live values are not shown.");
+        try
+        {
+            using var historian = services.HistorianReader();
+            var series = await historian.ReadTagData(dataset, tagNames, start, end, stop);
+            return (series.Where(s => s.Points.Count > 0).ToDictionary(s => s.Tag, s => (object?)new object[] { s.Points[^1].Time.UtcDateTime, s.Points[^1].Value }, StringComparer.Ordinal), null);
+        }
+        catch (RuntimeFailure failure) { return (null, failure.Message); }
     }
 
     private static object? Cell(object? value) => value switch
