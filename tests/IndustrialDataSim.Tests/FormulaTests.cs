@@ -109,6 +109,19 @@ public class FormulaTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(column, error.ToValidationError().Column);
     }
 
+    [Theory]
+    [InlineData("(1 else 2) + 3", 4)]
+    [InlineData("max(1 else 2, 3)", 7)]
+    [InlineData("1 else 2 else 3", 10)]
+    public void ElseInsideAFormulaSaysItGoesOnceAtTheEnd(string text, int column)
+    {
+        // Live design runs wrote a fallback per term; the message must say exactly where else goes.
+        var error = Failure(text, expected: Number());
+        Assert.Equal(("design.formula.syntax", column), (error.Code, error.Column));
+        Assert.Contains("only once, at the very end of the whole formula", error.ToValidationError().Message);
+        Assert.Equal(3, Evaluate("1 + 2 else 9", expected: Number()), 9); // a final else is fine
+    }
+
     // ------------------------------------------------------------------ functions
 
     [Theory]

@@ -78,9 +78,11 @@ public static class DesignPlanView
             {
                 var lastCall = calls[^1];
                 bool accepted = lastCall.OutputJson is not null && lastCall.ErrorsJson is null;
+                // While the design still runs (drafting, or a review sent findings back to this
+                // stage), a call with errors is followed by a repair; only a finished design fails.
+                bool stillRunning = design.Summary.Status is DesignStatus.Drafting or DesignStatus.Reviewing;
                 status = accepted ? (Mode(lastCall) == "kept" ? "kept" : "accepted")
-                    : design.Summary.Status == DesignStatus.Failed ? "failed"
-                    : drafting ? "repairing" : "failed";
+                    : stillRunning ? "repairing" : "failed";
                 runningFound |= status == "repairing";
             }
             chips.Add(new JsonObject

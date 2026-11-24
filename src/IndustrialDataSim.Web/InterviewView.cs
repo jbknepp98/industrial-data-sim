@@ -60,6 +60,8 @@ public static class InterviewView
             if (message.Role == "notice")
             {
                 string code = node["code"]?.GetValue<string>() ?? "";
+                // Bookkeeping, not something the user was told: the token use of a tool's own model calls (design_plant).
+                if (code == "tool_model_calls") continue;
                 items.Add(new { role = "notice", code, text = node["text"]?.GetValue<string>() ?? NoticeText(code) });
                 continue;
             }

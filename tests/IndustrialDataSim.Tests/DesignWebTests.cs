@@ -290,6 +290,8 @@ public class DesignWebTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal((HttpStatusCode.Conflict, "gage.design_not_supported"), (kit.StatusCode, await ErrorCode(kit)));
         // The chat shows the design tool's chip, never the tool results.
         Assert.Contains(view["messages"]!.AsArray(), m => m!["role"]!.GetValue<string>() == "tool" && m["text"]!.GetValue<string>() == InterviewTools.Activity(InterviewTools.DesignPlant));
+        // The design's token use is stored on a notice row, which is bookkeeping and never shown.
+        Assert.DoesNotContain(view["messages"]!.AsArray(), m => m!["role"]!.GetValue<string>() == "notice");
         Assert.Equal(6, model.StageCalls);
     }
 

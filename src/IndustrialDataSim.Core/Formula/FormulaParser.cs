@@ -80,6 +80,7 @@ internal sealed class FormulaParser
             fallback = parser.Conditional();
         }
         var end = parser.Current;
+        if (parser.IsWord("else")) throw parser.ElseNotAtEnd();
         if (end.Kind != TokenKind.End)
             throw new FormulaSyntaxException("design.formula.syntax", end.Column, end.Kind == TokenKind.Symbol && end.Text == ")"
                 ? "This ')' has no matching '('."
@@ -93,6 +94,14 @@ internal sealed class FormulaParser
             throw new FormulaSyntaxException("design.formula.budget", 1, FormattableString.Invariant($"The formula makes more than {FormulaLimits.MaximumCalls} function calls (references such as signal() count). Split it into signals or KPIs."));
         return new(body, fallback, parser.nodes, depth, parser.calls);
     }
+
+    /// <summary>
+    /// <c>else</c> inside parentheses, inside a call or a second time. Models often write a
+    /// fallback per term (<c>(mean(a) else 0) + (mean(b) else 0)</c>); say exactly what to write.
+    /// </summary>
+    private FormulaSyntaxException ElseNotAtEnd() => new("design.formula.syntax", Current.Column,
+        "'else' may appear only once, at the very end of the whole formula, as its single run-time fallback: never inside parentheses, inside a function call or per term. " +
+        "Write `mean('A', 1h) - mean('B', 1h) else 14`, not `(mean('A', 1h) else 74) - (mean('B', 1h) else 60)`.");
 
     private Token Current => tokens[position];
 
@@ -110,6 +119,7 @@ internal sealed class FormulaParser
 
     private void Expect(string symbol, string advice)
     {
+        if (!IsSymbol(symbol) && IsWord("else")) throw ElseNotAtEnd();
         if (!IsSymbol(symbol)) throw new FormulaSyntaxException("design.formula.syntax", Current.Column, advice);
         position++;
     }
@@ -255,6 +265,7 @@ internal sealed class FormulaParser
                 break;
             }
         }
+        if (!IsSymbol(")") && IsWord("else")) throw ElseNotAtEnd();
         if (!IsSymbol(")"))
             throw new FormulaSyntaxException("design.formula.syntax", Current.Column, "Expected ',' between arguments or ')' to close the call that starts at column " + column.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
         position++;

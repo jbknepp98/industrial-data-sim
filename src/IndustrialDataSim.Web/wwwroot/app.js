@@ -342,7 +342,10 @@ function renderMessages(items, problem) {
   const box = $('messages');
   box.innerHTML = '';
   if (!items.length) {
-    box.innerHTML = interview?.flavor === 'design'
+    const base = interview?.basedOn;
+    box.innerHTML = base
+      ? `<div class="empty-chat"><b>Starting from ${esc(base.simulation)}, version ${esc(base.version)}</b><span>This interview starts from that saved design (${esc(base.status)}${base.industry ? ', ' + esc(base.industry) : ''}). Tell the interviewer what to change: a new plant name, other equipment, tables, tags or stories. It changes only the parts you name${base.draft ? ', or previews the design as it is' : ''}.</span></div>`
+      : interview?.flavor === 'design'
       ? `<div class="empty-chat"><b>What plant should the demo show, and to whom?</b><span>Describe the site (industry, process, main equipment and its names), who will watch, what costs them the most, the systems they run and the story the data should tell. Attach an equipment list or layout if you have one. The interviewer confirms the plan with you, then designs the plant in five checked stages and has it reviewed for realism (10 to 30 minutes).</span></div>`
       : `<div class="empty-chat"><b>Who is the demo for?</b><span>Describe the audience (industry, roles in the room), what costs them the most, and the systems they run. The interviewer picks storylines from 43 customer conversations and builds a small simulated plant for you to preview.</span></div>`;
   }
@@ -1006,7 +1009,9 @@ async function loadSummary() {
     renderSummary();
   } catch (e) {
     if (plant !== browse.plant) return;
-    $('pane-summary').insertAdjacentHTML('afterbegin', problem(e));
+    // Nothing loaded yet: the problem replaces "Loading…"; otherwise it goes above the last good summary.
+    if (!browse.summary) $('pane-summary').innerHTML = problem(e);
+    else $('pane-summary').insertAdjacentHTML('afterbegin', problem(e));
   }
   // Live values move: refresh every 15 s while this plant's Summary is showing.
   clearTimeout(browse.summaryTimer);
@@ -1797,7 +1802,7 @@ function renderDesigns() {
   $('designs').innerHTML = shown.length ? shown.map(d => `<div class="list-row design-row">
       <button type="button" class="row-head" data-design="${esc(d.id)}" title="View ${esc(d.simulation)} version ${esc(d.version)}">
         <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-        <span class="row-name">${esc(d.simulation)} <span class="muted">v${esc(d.version)}</span></span>
+        <span class="row-name">${esc(d.simulation)} <span class="muted">v${esc(d.version)}</span> <span class="badge ${esc(d.status)} phone-only">${esc(d.status)}</span></span>
         <span class="metrics">${metric('Status', `<span class="badge ${esc(d.status)}">${esc(d.status)}</span>`)}${metric('Industry', esc(d.industry || '—'))}${metric('Created', esc(fmtTime(d.createdUtc)))}</span>
       </button>
       <div class="row-actions"><button type="button" data-view="${esc(d.id)}">View</button><button type="button" class="primary" data-start="${esc(d.id)}">Start from this</button></div>
