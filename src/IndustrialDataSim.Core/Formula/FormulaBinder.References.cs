@@ -353,7 +353,8 @@ internal sealed partial class FormulaBinder
                     fields["result"] = new(FormulaType.Plain, check.ParameterUnits.ToDictionary(p => p.Key, p => FormulaType.Number(Catalog.FieldUnit(p.Value)), StringComparer.Ordinal));
                 break;
             case "story":
-                fields["story"] = text; fields["event"] = text;
+                // occurrence: 1, 2, ... for a recurring story; 1 for a one-time story.
+                fields["story"] = text; fields["event"] = text; fields["occurrence"] = new(FormulaType.PlainInteger);
                 break;
             case "timer":
                 break;

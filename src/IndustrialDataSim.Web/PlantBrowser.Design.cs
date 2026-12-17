@@ -75,11 +75,11 @@ public sealed partial class PlantBrowser
             kpis = design.Kpis.Select(k => new { id = k.Id, name = k.Name, unit = k.Unit, expect = k.Expect is { } e ? new[] { e.Low, e.High } : null }),
             stories = design.Stories.Select(story => new
             {
-                id = story.Id, title = story.Title, pitch = story.Pitch, audienceLink = story.AudienceLink,
+                id = story.Id, title = story.Title, pitch = story.Pitch, audienceLink = story.AudienceLink, recurs = story.Recur is not null,
                 moments = story.Events.OrderBy(e => e.At).Select(e => new
                 {
                     id = e.Id, kind = DesignPlanView.Snake(e.Kind.ToString()), target = e.Target, targetName = names.GetValueOrDefault(e.Target) ?? e.Target,
-                    asset = AssetOfTarget(design, e.Target), atUtc = design.AnchorUtc + e.At, reveals = e.Reveals
+                    asset = AssetOfTarget(design, e.Target), atUtc = StoryOrigin(design, story) + e.At, reveals = e.Reveals
                 })
             }),
             counts = new
@@ -97,6 +97,17 @@ public sealed partial class PlantBrowser
                 gageAtlas = Base("gage/atlas")
             }
         };
+    }
+
+    /// <summary>
+    /// What a story's event times count from: the anchor for a one-time story; for a recurring
+    /// story the start of its latest occurrence at or before the anchor (its first if none has started).
+    /// </summary>
+    internal static DateTimeOffset StoryOrigin(PlantDesign design, DesignStory story)
+    {
+        if (story.Recur is null) return design.AnchorUtc;
+        var schedule = DesignStorySchedule.For(design);
+        return (schedule.Latest(story.Id, design.AnchorUtc) ?? schedule.Occurrence(story.Id, 1)).StartUtc;
     }
 
     /// <summary>Display names of everything a story event can target (assets, tags, failures, operations, materials), by id.</summary>
@@ -237,7 +248,7 @@ public sealed partial class PlantBrowser
                 assets = found.Assets.Select(a => new { asset = a.Asset, state = a.State, category = DesignPlanView.Snake(a.Category.ToString()), sinceUtc = a.SinceUtc }),
                 moments = found.Moments.Select(m => new
                 {
-                    story = m.Story, @event = m.Event, kind = DesignPlanView.Snake(m.Kind.ToString()), target = m.Target, asset = AssetOfTarget(design, m.Target),
+                    story = m.Story, @event = m.Event, occurrence = m.Occurrence, kind = DesignPlanView.Snake(m.Kind.ToString()), target = m.Target, asset = AssetOfTarget(design, m.Target),
                     plannedUtc = m.PlannedUtc, happenedUtc = m.HappenedUtc, description = m.Description, tags = m.Tags,
                     rows = m.Rows.Select(r => new { table = design.TablePrefix + r.Table, key = r.Key })
                 })

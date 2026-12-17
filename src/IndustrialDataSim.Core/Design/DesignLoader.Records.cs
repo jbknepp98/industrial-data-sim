@@ -190,40 +190,171 @@ internal sealed partial class DesignParser
         return checks;
     }
 
+    /// <summary>Most stories in a design without recurring stories (a one-time demo script).</summary>
+    private const int MaximumOneTimeStories = 5;
+    /// <summary>Most stories in a design with at least one recurring story (a catalog that keeps the data current).</summary>
+    private const int MaximumStoriesWithRecurrence = 12;
+
     private IReadOnlyList<DesignStory> Stories(JsonElement root, IReadOnlyList<DesignAsset> assets, IReadOnlyList<DesignSignal> signals,
         IReadOnlyList<DesignFailure> failures, IReadOnlyList<DesignOperation> operations, IReadOnlyList<DesignMaterial> materials)
     {
         var targets = assets.Select(a => a.Id).Concat(signals.Select(s => s.Tag)).Concat(failures.Select(f => f.Id))
             .Concat(operations.Select(o => o.Id)).Concat(materials.Select(m => m.Id)).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
-        var stories = read.List(root, "stories", "$", 1, 5, (item, path) =>
+        // A catalog of recurring stories may be longer than a one-time demo script.
+        bool anyRecurs = root.TryGetProperty("stories", out var storyArray) && storyArray.ValueKind == JsonValueKind.Array &&
+            storyArray.EnumerateArray().Any(s => DesignReaders.Has(s, "recur"));
+        var stories = read.List(root, "stories", "$", 1, anyRecurs ? MaximumStoriesWithRecurrence : MaximumOneTimeStories, (item, path) =>
         {
-            read.Check(item, path, "id", "title", "pitch", "audienceLink", "events");
+            read.Check(item, path, "id", "title", "pitch", "audienceLink", "events", "recur");
+            var recur = DesignReaders.Has(item, "recur") ? Recur(item.GetProperty("recur"), path + ".recur") : null;
+            bool recurring = DesignReaders.Has(item, "recur");
             var events = read.List(item, "events", path, 1, 12, (storyEvent, eventPath) =>
             {
                 read.Check(storyEvent, eventPath, "id", "at", "kind", "target", "parameters", "reveals");
-                string? atText = read.Text(storyEvent, "at", eventPath);
-                var at = atText is null ? null : JsonReaders.SignedDuration(atText);
-                if (atText is not null && at is null)
-                    read.Add("design.story.invalid_time", eventPath + ".at", "Use a signed duration relative to the anchor (now), for example \"-6d4h\" or \"+2h\".");
-                else if (at is { } offset && (offset < -backfill || offset > DesignLoader.StoryLookahead))
-                    read.Add("design.story.event_outside_window", eventPath + ".at",
-                        $"Place the event inside the plant's history and look-ahead: from -{DesignReaders.Describe(backfill)} (the backfill) through +{DesignReaders.Describe(DesignLoader.StoryLookahead)}.");
+                var at = recurring ? OccurrenceTime(storyEvent, eventPath) : AnchorTime(storyEvent, eventPath);
                 string target = read.Text(storyEvent, "target", eventPath) ?? "";
                 if (target.Length > 0 && !targets.Contains(target))
                     read.Add("design.story.unknown_target", eventPath + ".target", "Reference an asset id, signal tag, failure id, operation id or material id declared in this design.");
                 var kind = read.Enum<StoryEventKind>(storyEvent, "kind", eventPath, "design.story.invalid_kind");
-                var parameters = StoryParameters(storyEvent, eventPath);
+                var parameters = StoryParameters(storyEvent, eventPath, recurring);
                 if (target.Length > 0 && targets.Contains(target) && DesignReaders.Has(storyEvent, "kind"))
+                {
                     CheckStoryEvent(kind, target, parameters, eventPath, assets, signals, failures, operations, materials);
-                return new DesignStoryEvent(read.Id(storyEvent, "id", eventPath) ?? "", at ?? TimeSpan.Zero, kind, target,
+                    // An occurrence must end before the next one starts, so a tag change in a recurring story needs a length.
+                    if (recurring && signals.Any(s => s.Tag == target) && kind is StoryEventKind.Shift or StoryEventKind.HiddenCause && !parameters.ContainsKey("hours"))
+                        read.Add("design.story.recur_needs_end", eventPath + ".parameters",
+                            $"A {DesignReaders.SnakeCase(kind.ToString())} of a tag in a recurring story must end before the next occurrence: add hours (how long the tag stays moved), for example \"hours\": 36.");
+                }
+                return new DesignStoryEvent(read.Id(storyEvent, "id", eventPath) ?? "", at, kind, target,
                     parameters, DesignReaders.Has(storyEvent, "reveals") ? read.LongText(storyEvent, "reveals", eventPath) : null);
             });
             read.Unique(events.Select(e => e.Id), path + ".events", "story event id");
-            return new DesignStory(read.Id(item, "id", path) ?? "", read.Text(item, "title", path) ?? "", read.LongText(item, "pitch", path) ?? "",
-                read.LongText(item, "audienceLink", path) ?? "", events);
+            var story = new DesignStory(read.Id(item, "id", path) ?? "", read.Text(item, "title", path) ?? "", read.LongText(item, "pitch", path) ?? "",
+                read.LongText(item, "audienceLink", path) ?? "", events) { Recur = recur };
+            if (recur is not null && events.Count > 0)
+            {
+                var span = DesignStorySchedule.SpanOf(story, failures, tag => signals.Any(s => s.Tag == tag));
+                if (span >= recur.Every.Low)
+                    read.Add("design.story.recur_span_too_long", path + ".recur.every",
+                        $"One occurrence lasts {DesignReaders.Describe(span)} (its latest event plus a degrade's, effect's or repair's length), so it would overlap the next. " +
+                        $"Make every's lower bound longer than {DesignReaders.Describe(span)}, or shorten the story's events.");
+            }
+            return story;
         });
         read.Unique(stories.Select(s => s.Id), "$.stories", "story id");
         return stories;
+    }
+
+    /// <summary>A one-time story event's time: a signed duration relative to the anchor, inside the history and look-ahead.</summary>
+    private TimeSpan AnchorTime(JsonElement storyEvent, string eventPath)
+    {
+        string? atText = read.Text(storyEvent, "at", eventPath);
+        var at = atText is null ? null : JsonReaders.SignedDuration(atText);
+        if (atText is not null && at is null)
+            read.Add("design.story.invalid_time", eventPath + ".at", "Use a signed duration relative to the anchor (now), for example \"-6d4h\" or \"+2h\".");
+        else if (at is { } offset && (offset < -backfill || offset > DesignLoader.StoryLookahead))
+            read.Add("design.story.event_outside_window", eventPath + ".at",
+                $"Place the event inside the plant's history and look-ahead: from -{DesignReaders.Describe(backfill)} (the backfill) through +{DesignReaders.Describe(DesignLoader.StoryLookahead)}.");
+        return at ?? TimeSpan.Zero;
+    }
+
+    /// <summary>A recurring story event's time: a duration from the occurrence start, "0h" or more ("+6h" is accepted too).</summary>
+    private TimeSpan OccurrenceTime(JsonElement storyEvent, string eventPath)
+    {
+        string? atText = read.Text(storyEvent, "at", eventPath);
+        if (atText is null) return TimeSpan.Zero;
+        if (atText.StartsWith('-'))
+        {
+            read.Add("design.story.recur_negative_time", eventPath + ".at",
+                "In a recurring story at is measured from the start of each occurrence and cannot be negative. Use \"0h\" for the first event and positive durations after it, for example \"+1d6h\".");
+            return TimeSpan.Zero;
+        }
+        var at = RecurDuration(atText.StartsWith('+') ? atText[1..] : atText, allowZero: true);
+        if (at is null)
+            read.Add("design.story.invalid_time", eventPath + ".at", "Use a duration from the occurrence start, for example \"0h\", \"6h\" or \"+1d12h\".");
+        return at ?? TimeSpan.Zero;
+    }
+
+    /// <summary>A duration of a recurrence: "0h", "0m", "0s" or "0d" (when zero is allowed), or a compound duration.</summary>
+    private static TimeSpan? RecurDuration(string text, bool allowZero) =>
+        allowZero && text is "0d" or "0h" or "0m" or "0s" ? TimeSpan.Zero : JsonReaders.Duration(text);
+
+    /// <summary>The longest gap allowed between two occurrences of a story.</summary>
+    private static readonly TimeSpan MaximumRecurEvery = TimeSpan.FromDays(365);
+
+    /// <summary>Reads <c>recur</c>. Every problem is design.story.recur_invalid at the field, with how to write it.</summary>
+    private DesignStoryRecur? Recur(JsonElement recur, string path)
+    {
+        if (recur.ValueKind != JsonValueKind.Object)
+        {
+            read.Add("design.story.recur_invalid", path, "Supply recur as an object, for example {\"every\": [\"5d\", \"9d\"]}, with optional first, hours, days and spacing.");
+            return null;
+        }
+        read.Check(recur, path, "every", "first", "hours", "days", "spacing");
+        long errors = read.Errors.ErrorCount;
+        DesignDurationRange? every = null;
+        if (!recur.TryGetProperty("every", out var everyElement))
+            read.Add("design.story.recur_invalid", path + ".every", "Supply every: the time between the starts of two occurrences, as a range [\"5d\", \"9d\"] drawn per occurrence or one duration such as \"7d\".");
+        else every = DurationRange(everyElement, path + ".every", TimeSpan.FromHours(1), MaximumRecurEvery, allowZero: false);
+        var first = recur.TryGetProperty("first", out var firstElement)
+            ? DurationRange(firstElement, path + ".first", TimeSpan.Zero, MaximumRecurEvery, allowZero: true)
+            : every is null ? null : new DesignDurationRange(TimeSpan.Zero, every.High);
+        TimeSpan? from = null, to = null;
+        if (recur.TryGetProperty("hours", out var hours))
+        {
+            if (hours.ValueKind == JsonValueKind.Array && hours.GetArrayLength() == 2 && LocalTime(hours[0]) is { } open && LocalTime(hours[1]) is { } close && open != close)
+                (from, to) = (open, close);
+            else
+                read.Add("design.story.recur_invalid", path + ".hours",
+                    "Supply hours as [\"HH:MM\", \"HH:MM\"], the local times (site.timeZone) an occurrence may start between, for example [\"06:00\", \"18:00\"]; the two must differ, and [\"22:00\", \"06:00\"] spans midnight.");
+        }
+        var days = new List<DayOfWeek>();
+        if (recur.TryGetProperty("days", out var dayList))
+        {
+            bool valid = dayList.ValueKind == JsonValueKind.Array && dayList.GetArrayLength() is >= 1 and <= 7;
+            if (valid)
+                foreach (var day in dayList.EnumerateArray())
+                {
+                    int index = day.ValueKind == JsonValueKind.String ? Array.IndexOf(DayNames, day.GetString()) : -1;
+                    if (index < 0 || days.Contains((DayOfWeek)index)) { valid = false; break; }
+                    days.Add((DayOfWeek)index);
+                }
+            if (!valid)
+                read.Add("design.story.recur_invalid", path + ".days",
+                    "Supply days as 1–7 different local weekdays an occurrence may start on, written sun, mon, tue, wed, thu, fri or sat, for example [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\"].");
+        }
+        var spacing = TimeSpan.FromHours(12);
+        if (recur.TryGetProperty("spacing", out var spacingElement))
+        {
+            var value = spacingElement.ValueKind == JsonValueKind.String ? RecurDuration(spacingElement.GetString()!, allowZero: true) : null;
+            if (value is null || value > TimeSpan.FromDays(30))
+                read.Add("design.story.recur_invalid", path + ".spacing",
+                    "Supply spacing as a duration from \"0h\" through \"30d\": the quiet gap kept between this story's occurrences and other stories' that share an asset (default \"12h\").");
+            else spacing = value.Value;
+        }
+        if (read.Errors.ErrorCount > errors || every is null || first is null) return null;
+        return new DesignStoryRecur(every, first, from, to, days, spacing);
+    }
+
+    /// <summary>Weekday names of <c>recur.days</c>, indexed like <see cref="DayOfWeek"/>.</summary>
+    private static readonly string[] DayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+    /// <summary>A local time of day "HH:MM" (00:00–23:59), or null.</summary>
+    private static TimeSpan? LocalTime(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String && LocalTimeOfDay().Match(value.GetString()!) is { Success: true } match
+            ? new TimeSpan(int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture), 0)
+            : null;
+
+    /// <summary>A duration or a range of two durations, low not above high, each within [minimum, maximum].</summary>
+    private DesignDurationRange? DurationRange(JsonElement value, string path, TimeSpan minimum, TimeSpan maximum, bool allowZero)
+    {
+        TimeSpan? Parse(JsonElement part) => part.ValueKind == JsonValueKind.String && RecurDuration(part.GetString()!, allowZero) is { } span && span >= minimum && span <= maximum ? span : null;
+        if (value.ValueKind == JsonValueKind.String && Parse(value) is { } single) return new(single, single);
+        if (value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 2 && Parse(value[0]) is { } low && Parse(value[1]) is { } high && low <= high)
+            return new(low, high);
+        read.Add("design.story.recur_invalid", path,
+            $"Use one duration or a range [low, high] of two, each from {(allowZero ? "0h" : DesignReaders.Describe(minimum))} through {DesignReaders.Describe(maximum)} and low not above high, for example [\"5d\", \"9d\"] or \"7d\".");
+        return null;
     }
 
     /// <summary>The parameters each story event kind understands (see docs/plant-design-format.md, Stories).</summary>
@@ -269,7 +400,9 @@ internal sealed partial class DesignParser
                 continue;
             }
             bool positive = name is "hours" or "rampHours" or "rampDays" or "periodMinutes" or "repairMinutes";
-            if (name == "parameter" ? value is not string : value is not double number || (positive && number <= 0))
+            // A range is checked by its low end (its high end is not below it).
+            double? numeric = value switch { double single => single, DesignNumberRange range => range.Low, _ => null };
+            if (name == "parameter" ? value is not string : numeric is not { } number || (positive && number <= 0))
                 read.Add("design.story.invalid_parameter", path + ".parameters",
                     name == "parameter" ? "parameter is the name of a quality parameter, as text."
                         : positive ? $"{name} is a number above 0." : $"{name} is a number (in the tag's unit for offset and amplitude).");
@@ -280,7 +413,11 @@ internal sealed partial class DesignParser
             read.Add("design.story.invalid_parameter", path + ".parameters", "A red_herring on a tag needs amplitude (a swing) or offset (a step), in the tag's unit.");
     }
 
-    private Dictionary<string, object> StoryParameters(JsonElement item, string path)
+    /// <summary>
+    /// A story event's parameters: numbers, text or true/false; in a recurring story a number
+    /// may also be a range [low, high] (a <see cref="DesignNumberRange"/>), drawn per occurrence.
+    /// </summary>
+    private Dictionary<string, object> StoryParameters(JsonElement item, string path, bool recurring)
     {
         var result = new Dictionary<string, object>(StringComparer.Ordinal);
         if (!item.TryGetProperty("parameters", out var parameters)) return result;
@@ -293,7 +430,18 @@ internal sealed partial class DesignParser
         foreach (var entry in parameters.EnumerateObject())
         {
             var value = entry.Value;
-            if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) && double.IsFinite(number)) result[entry.Name] = number;
+            if (value.ValueKind == JsonValueKind.Array)
+            {
+                if (!recurring)
+                    read.Add("design.story.invalid_range", parametersPath,
+                        "A range [low, high] is drawn once per occurrence, so only recurring stories take one. Give a single number here, or add recur to the story.");
+                else if (value.GetArrayLength() == 2 && value[0].ValueKind == JsonValueKind.Number && value[1].ValueKind == JsonValueKind.Number &&
+                    value[0].TryGetDouble(out double low) && value[1].TryGetDouble(out double high) && double.IsFinite(low) && double.IsFinite(high) && low <= high)
+                    result[entry.Name] = new DesignNumberRange(low, high);
+                else
+                    read.Add("design.story.invalid_range", parametersPath, "Write a range as [low, high]: two finite numbers with low not above high, for example \"offset\": [-140, -100].");
+            }
+            else if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) && double.IsFinite(number)) result[entry.Name] = number;
             else if (value.ValueKind == JsonValueKind.String && value.GetString()!.Length is > 0 and <= 200) result[entry.Name] = value.GetString()!;
             else if (value.ValueKind is JsonValueKind.True or JsonValueKind.False) result[entry.Name] = value.GetBoolean();
             else read.Add("design.story.invalid_parameter", parametersPath, "Parameter values are finite numbers, true or false, or text of 1–200 characters.");
@@ -380,5 +528,6 @@ internal sealed partial class DesignParser
     }
 
     [GeneratedRegex("^[a-z][a-z0-9_]{1,39}$", RegexOptions.CultureInvariant)] private static partial Regex SnakeName();
+    [GeneratedRegex("^([01][0-9]|2[0-3]):([0-5][0-9])$", RegexOptions.CultureInvariant)] private static partial Regex LocalTimeOfDay();
     [GeneratedRegex("^(?=.{3,128}$)[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z][A-Za-z0-9_-]*){1,7}$", RegexOptions.CultureInvariant)] private static partial Regex TagName();
 }

@@ -188,7 +188,7 @@ public static class DesignPlanView
             ["id"] = story.Id, ["title"] = story.Title, ["pitch"] = story.Pitch, ["audienceLink"] = story.AudienceLink,
             ["moments"] = new JsonArray(story.Events.OrderBy(e => e.At).Select(e => (JsonNode)new JsonObject
             {
-                ["id"] = e.Id, ["atUtc"] = design.AnchorUtc + e.At, ["kind"] = Snake(e.Kind.ToString()), ["target"] = e.Target, ["reveals"] = e.Reveals
+                ["id"] = e.Id, ["atUtc"] = PlantBrowser.StoryOrigin(design, story) + e.At, ["kind"] = Snake(e.Kind.ToString()), ["target"] = e.Target, ["reveals"] = e.Reveals
             }).ToArray())
         }).ToArray());
 

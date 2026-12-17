@@ -147,9 +147,14 @@ internal sealed class SignalEngine
             foreach (var failure in design.Failures)
                 foreach (var symptom in failure.Symptoms.Where(s => s.Signal == signal.Tag))
                     symptoms.Add((failure, formulas.Get(symptom.Change)));
-            var effects = design.Stories.SelectMany(story => story.Events.Where(e => e.Target == signal.Tag &&
-                    e.Kind is StoryEventKind.Shift or StoryEventKind.HiddenCause or StoryEventKind.RedHerring)
-                .Select(e => new StoryEffect(e, design.AnchorUtc + e.At))).ToList();
+            var effects = new List<IStoryTagEffect>();
+            foreach (var story in design.Stories)
+                for (int i = 0; i < story.Events.Count; i++)
+                {
+                    var e = story.Events[i];
+                    if (e.Target != signal.Tag || e.Kind is not (StoryEventKind.Shift or StoryEventKind.HiddenCause or StoryEventKind.RedHerring)) continue;
+                    effects.Add(story.Recur is null ? new StoryEffect(e, design.AnchorUtc + e.At) : new RecurringStoryEffect(design, story.Id, i));
+                }
             long step = signal.Sample.Ticks;
             tags[signal.Tag] = new TagRuntime(signal, formulas.Get(signal.Formula), symptoms, effects,
                 (design.StartUtc.UtcTicks + step - 1) / step * step);
@@ -297,12 +302,12 @@ internal sealed class SignalEngine
     }
 
     /// <summary>A tag's formulas and replay state.</summary>
-    private sealed class TagRuntime(DesignSignal signal, CompiledFormula formula, List<(DesignFailure, CompiledFormula)> symptoms, List<StoryEffect> effects, long firstGrid)
+    private sealed class TagRuntime(DesignSignal signal, CompiledFormula formula, List<(DesignFailure, CompiledFormula)> symptoms, List<IStoryTagEffect> effects, long firstGrid)
     {
         public readonly DesignSignal Signal = signal;
         public readonly CompiledFormula Formula = formula;
         public readonly List<(DesignFailure Failure, CompiledFormula Change)> Symptoms = symptoms;
-        public readonly List<StoryEffect> Effects = effects;
+        public readonly List<IStoryTagEffect> Effects = effects;
         public readonly long FirstGrid = firstGrid;
         public readonly long Step = signal.Sample.Ticks;
         public Replay? Current, Previous;
@@ -365,12 +370,12 @@ internal sealed class SignalEngine
 ///   shift        adds <c>offset</c>, reached over <c>rampHours</c> (default 0), for
 ///                <c>hours</c> (default to the end of the history and look-ahead);
 ///   hidden_cause adds <c>offset</c>, reached over <c>rampHours</c> (or <c>rampDays</c>),
-///                and keeps it;
+///                and keeps it (for <c>hours</c> when given; a recurring story must give it);
 ///   red_herring  adds <c>offset</c> (default 0) plus a swing of <c>amplitude</c> with a
 ///                period of <c>periodMinutes</c> (default 30) for <c>hours</c> (default 6),
 ///                easing in and out over the first and last tenth.
 /// </summary>
-internal sealed class StoryEffect(DesignStoryEvent storyEvent, DateTimeOffset start)
+internal sealed class StoryEffect(DesignStoryEvent storyEvent, DateTimeOffset start) : IStoryTagEffect
 {
     private readonly double offset = Number(storyEvent, "offset", 0);
     private readonly double rampHours = Number(storyEvent, "rampHours", Number(storyEvent, "rampDays", 0) * 24);
@@ -393,6 +398,36 @@ internal sealed class StoryEffect(DesignStoryEvent storyEvent, DateTimeOffset st
         }
         double ramp = rampHours > 0 ? Math.Min(1, elapsed / rampHours) : 1;
         return offset * ramp;
+    }
+}
+
+/// <summary>What a story event adds to a tag at an instant (a pure function of time).</summary>
+internal interface IStoryTagEffect
+{
+    double OffsetAt(DateTimeOffset utc);
+}
+
+/// <summary>
+/// A recurring story event's effect on a tag: the <see cref="StoryEffect"/> of the story's
+/// latest occurrence at the instant, with that occurrence's start and drawn parameters.
+/// An occurrence ends before the next one starts (the loader keeps the span below
+/// <c>every</c>), so no earlier occurrence can still be acting. The last occurrence's
+/// effect is kept, as samples are mostly read in time order.
+/// </summary>
+internal sealed class RecurringStoryEffect(PlantDesign design, string story, int eventIndex) : IStoryTagEffect
+{
+    private DesignStoryOccurrence? occurrence;
+    private StoryEffect? effect;
+
+    public double OffsetAt(DateTimeOffset utc)
+    {
+        if (DesignStorySchedule.For(design).Latest(story, utc) is not { } latest) return 0;
+        if (!ReferenceEquals(latest, occurrence))
+        {
+            occurrence = latest;
+            effect = new StoryEffect(latest.Events[eventIndex], latest.EventUtc(eventIndex));
+        }
+        return effect!.OffsetAt(utc);
     }
 }
 

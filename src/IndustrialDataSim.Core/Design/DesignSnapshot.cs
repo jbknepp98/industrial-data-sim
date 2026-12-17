@@ -30,6 +30,11 @@ namespace IndustrialDataSim.Core.Design;
 // Pending story events, story failure retries, timers and hold releases are events.
 // Since version 4: rows outside the window keep only their key, or the columns formulas
 // can read (DesignTimeline.CaptureTable), so the snapshot no longer grows with row values.
+// Recurring stories (still version 4): a queued story event, story failure and armed hold
+// carry the occurrence number (absent, so 0, in older snapshots, which never have
+// recurring stories), and the next occurrence of each recurring story is a queued
+// StoryOccurrence event. The occurrences themselves are not stored: they are a pure
+// function of the design (DesignStorySchedule.cs), and the design key includes recur.
 internal sealed partial class DesignSimulation
 {
     private sealed record StateDto(
@@ -97,7 +102,15 @@ internal sealed partial class DesignSimulation
         string.Join(",", design.People.People.Select(p => p.Id)), string.Join(",", design.Maintenance.Preventive.Select(p => p.Id)),
         string.Join(",", design.Buffers.Select(b => b.Id)), string.Join(",", design.Operations.Select(o => o.Id)), string.Join(",", design.Demand.Select(d => d.Id)),
         string.Join(",", design.Rules.Select(r => r.Id)), string.Join(",", design.Quality.Select(q => q.Id)), string.Join(",", design.Signals.Select(s => s.Tag)),
-        string.Join(",", design.Stories.Select(s => s.Id + ":" + string.Join("/", s.Events.Select(e => e.Id + "@" + e.At.Ticks)))));
+        string.Join(",", design.Stories.Select(s => s.Id + ":" + string.Join("/", s.Events.Select(e => e.Id + "@" + e.At.Ticks)) + RecurKey(s.Recur))));
+
+    /// <summary>
+    /// A recurring story's schedule inputs, so a snapshot of a design whose recurrence changed
+    /// is refused (its queued occurrences would no longer match). Empty for a one-time story,
+    /// so snapshots of designs without recurring stories keep their key.
+    /// </summary>
+    private static string RecurKey(DesignStoryRecur? recur) => recur is null ? "" : Invariant(
+        $"~{recur.Every.Low.Ticks}-{recur.Every.High.Ticks};{recur.First.Low.Ticks}-{recur.First.High.Ticks};{recur.WindowFrom?.Ticks}-{recur.WindowTo?.Ticks};{string.Join("", recur.Days.Select(d => (int)d))};{recur.Spacing.Ticks}");
 
     private DesignSnapshot Capture(DateTimeOffset at)
     {

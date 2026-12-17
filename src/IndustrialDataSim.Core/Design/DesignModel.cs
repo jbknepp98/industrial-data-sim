@@ -335,13 +335,37 @@ public sealed record DesignQuality(string Id, string Name, DesignEventPattern On
 public enum StoryEventKind { Degrade, Fail, Shift, Hold, RedHerring, HiddenCause, Note }
 
 /// <summary>
-/// A planted moment of a story at <see cref="At"/> (relative to the anchor) acting on
-/// <see cref="Target"/> (an asset, signal tag, failure, operation or material id).
+/// A planted moment of a story at <see cref="At"/> acting on <see cref="Target"/> (an
+/// asset, signal tag, failure, operation or material id). In a one-time story
+/// <see cref="At"/> is relative to the anchor; in a recurring story it is relative to the
+/// start of each occurrence (never negative), and a numeric parameter may be a
+/// <see cref="DesignNumberRange"/> drawn once per occurrence.
 /// </summary>
 public sealed record DesignStoryEvent(string Id, TimeSpan At, StoryEventKind Kind, string Target, IReadOnlyDictionary<string, object> Parameters, string? Reveals);
 
+/// <summary>A numeric story parameter written as <c>[low, high]</c>: each occurrence of a recurring story draws its own value.</summary>
+public sealed record DesignNumberRange(double Low, double High);
+
+/// <summary>A duration written as one duration (<c>"7d"</c>) or as a range <c>["5d", "9d"]</c> drawn uniformly.</summary>
+public sealed record DesignDurationRange(TimeSpan Low, TimeSpan High);
+
+/// <summary>
+/// How a story recurs (<c>recur</c>): the time between the starts of consecutive
+/// occurrences (<see cref="Every"/>, drawn per occurrence), when the first starts after the
+/// plant start (<see cref="First"/>), the local window an occurrence may start in
+/// (<see cref="WindowFrom"/>..<see cref="WindowTo"/> and <see cref="Days"/>, in the site's
+/// time zone; no window when null or empty) and the quiet gap kept to occurrences of other
+/// stories that share an asset (<see cref="Spacing"/>). DesignStorySchedule.cs places the occurrences.
+/// </summary>
+public sealed record DesignStoryRecur(DesignDurationRange Every, DesignDurationRange First, TimeSpan? WindowFrom, TimeSpan? WindowTo,
+    IReadOnlyList<DayOfWeek> Days, TimeSpan Spacing);
+
 /// <summary>A story the plant tells: a sequence of planted events written for the audience.</summary>
-public sealed record DesignStory(string Id, string Title, string Pitch, string AudienceLink, IReadOnlyList<DesignStoryEvent> Events);
+public sealed record DesignStory(string Id, string Title, string Pitch, string AudienceLink, IReadOnlyList<DesignStoryEvent> Events)
+{
+    /// <summary>How the story recurs; null for a one-time story (events relative to the anchor, as before recurrence existed).</summary>
+    public DesignStoryRecur? Recur { get; init; }
+}
 
 /// <summary>A key number shown in the browser and the demo guide.</summary>
 public sealed record DesignKpi(string Id, string Name, string Unit, FormulaText Formula)

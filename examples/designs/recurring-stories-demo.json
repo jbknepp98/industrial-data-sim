@@ -1,0 +1,3551 @@
+{
+  "kind": "plant-design",
+  "schemaVersion": 1,
+  "simulation": "EvergreenHall3",
+  "seed": 20261123,
+  "backfill": "30d",
+  "site": {
+    "name": "Cedar Ridge DC2, Data Hall 3 (evergreen demo)",
+    "industry": "data center",
+    "description": "A 1.5 MW colocation data hall in northern Virginia: two 13.2 kV utility feeds, 2N UPS (A and B sides, 1,500 kW each) with a 2.5 MW standby generator, eight 300 kVA PDUs feeding four rows of racks from both sides, six chilled-water CRAH units (N+1) and two water-cooled chillers in lead/lag. IT load follows a daily curve around 1.15 MW and grows as racks are installed. No products: the records are incidents, changes, alarms and capacity snapshots. This copy tells its stories again and again at seeded random times, so the last week always has a fan failure, a warm-row scare and a failed generator start to show.",
+    "timeZone": "America/New_York"
+  },
+  "areas": [
+    {
+      "id": "power",
+      "name": "Electrical (utility, UPS, generator, PDUs)",
+      "process": "service"
+    },
+    {
+      "id": "cooling",
+      "name": "Mechanical (CRAHs and chiller plant)",
+      "process": "service"
+    }
+  ],
+  "assets": [
+    {
+      "id": "UTILA",
+      "area": "power",
+      "name": "Utility feed A (13.2 kV)",
+      "type": "utility_service_entrance",
+      "attributes": {
+        "voltageKV": 13.2,
+        "transformerKVA": 2500
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "outage",
+          "category": "down"
+        },
+        {
+          "id": "restoring",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "outage",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "outage",
+          "to": "restoring",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "restoring",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "10s"
+    },
+    {
+      "id": "UTILB",
+      "area": "power",
+      "name": "Utility feed B (13.2 kV)",
+      "type": "utility_service_entrance",
+      "attributes": {
+        "voltageKV": 13.2,
+        "transformerKVA": 2500
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "outage",
+          "category": "down"
+        },
+        {
+          "id": "restoring",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "outage",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "outage",
+          "to": "restoring",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "restoring",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "10s"
+    },
+    {
+      "id": "UPSA",
+      "area": "power",
+      "name": "UPS A (1500 kW, 2N)",
+      "type": "double_conversion_ups",
+      "attributes": {
+        "ratedKW": 1500,
+        "batteryMinutes": 8
+      },
+      "states": [
+        {
+          "id": "online",
+          "category": "running"
+        },
+        {
+          "id": "on_battery",
+          "category": "running"
+        },
+        {
+          "id": "bypass",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "online",
+      "transitions": [
+        {
+          "from": "online",
+          "to": "bypass",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "on_battery",
+          "to": "bypass",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "online",
+          "to": "on_battery",
+          "when": "asset('UTILA').category != 'running' and asset('GEN1').category != 'running'"
+        },
+        {
+          "from": "on_battery",
+          "to": "online",
+          "when": "asset('UTILA').category == 'running' or asset('GEN1').category == 'running'"
+        },
+        {
+          "from": "bypass",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "online",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "10s"
+    },
+    {
+      "id": "UPSB",
+      "area": "power",
+      "name": "UPS B (1500 kW, 2N)",
+      "type": "double_conversion_ups",
+      "attributes": {
+        "ratedKW": 1500,
+        "batteryMinutes": 8
+      },
+      "states": [
+        {
+          "id": "online",
+          "category": "running"
+        },
+        {
+          "id": "on_battery",
+          "category": "running"
+        },
+        {
+          "id": "bypass",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "online",
+      "transitions": [
+        {
+          "from": "online",
+          "to": "bypass",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "on_battery",
+          "to": "bypass",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "online",
+          "to": "on_battery",
+          "when": "asset('UTILB').category != 'running' and asset('GEN1').category != 'running'"
+        },
+        {
+          "from": "on_battery",
+          "to": "online",
+          "when": "asset('UTILB').category == 'running' or asset('GEN1').category == 'running'"
+        },
+        {
+          "from": "bypass",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "online",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "10s"
+    },
+    {
+      "id": "GEN1",
+      "area": "power",
+      "name": "Standby generator 1 (2.5 MW diesel)",
+      "type": "diesel_generator",
+      "attributes": {
+        "ratedKW": 2500,
+        "fuelTankL": 40000
+      },
+      "states": [
+        {
+          "id": "standby",
+          "category": "standby"
+        },
+        {
+          "id": "running",
+          "category": "running"
+        },
+        {
+          "id": "exercise",
+          "category": "running"
+        },
+        {
+          "id": "cooldown",
+          "category": "running"
+        },
+        {
+          "id": "down",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "standby",
+      "transitions": [
+        {
+          "from": "standby",
+          "to": "running",
+          "when": "asset('UTILA').category != 'running' or asset('UTILB').category != 'running'",
+          "priority": 5
+        },
+        {
+          "from": "running",
+          "to": "cooldown",
+          "when": "asset('UTILA').category == 'running' and asset('UTILB').category == 'running'",
+          "after": "10m"
+        },
+        {
+          "from": "cooldown",
+          "to": "standby",
+          "after": "5m"
+        },
+        {
+          "from": "standby",
+          "to": "exercise",
+          "after": "normal(7d, 2h)"
+        },
+        {
+          "from": "exercise",
+          "to": "cooldown",
+          "after": "30m"
+        },
+        {
+          "from": "exercise",
+          "to": "running",
+          "when": "asset('UTILA').category != 'running' or asset('UTILB').category != 'running'",
+          "priority": 5
+        }
+      ],
+      "checkEvery": "10s"
+    },
+    {
+      "id": "PDUA1",
+      "area": "power",
+      "name": "PDU A1 (Row A, A-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "A"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUB1",
+      "area": "power",
+      "name": "PDU B1 (Row A, B-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "A"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUA2",
+      "area": "power",
+      "name": "PDU A2 (Row B, A-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "B"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUB2",
+      "area": "power",
+      "name": "PDU B2 (Row B, B-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "B"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUA3",
+      "area": "power",
+      "name": "PDU A3 (Row C, A-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "C"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUB3",
+      "area": "power",
+      "name": "PDU B3 (Row C, B-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "C"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUA4",
+      "area": "power",
+      "name": "PDU A4 (Row D, A-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "D"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "PDUB4",
+      "area": "power",
+      "name": "PDU B4 (Row D, B-side, 300 kVA)",
+      "type": "power_distribution_unit",
+      "attributes": {
+        "ratedKVA": 300,
+        "row": "D"
+      },
+      "states": [
+        {
+          "id": "energized",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "maintenance",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "energized",
+      "transitions": [
+        {
+          "from": "energized",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "maintenance",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "maintenance",
+          "to": "energized",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CRAH1",
+      "area": "cooling",
+      "name": "CRAH-1 (chilled water, EC fans)",
+      "type": "computer_room_air_handler",
+      "attributes": {
+        "sensibleKW": 300,
+        "airflowM3h": 52000
+      },
+      "states": [
+        {
+          "id": "cooling",
+          "category": "running"
+        },
+        {
+          "id": "fault",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "cooling",
+      "transitions": [
+        {
+          "from": "cooling",
+          "to": "fault",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "fault",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "cooling",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CRAH2",
+      "area": "cooling",
+      "name": "CRAH-2 (chilled water, EC fans)",
+      "type": "computer_room_air_handler",
+      "attributes": {
+        "sensibleKW": 300,
+        "airflowM3h": 52000
+      },
+      "states": [
+        {
+          "id": "cooling",
+          "category": "running"
+        },
+        {
+          "id": "fault",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "cooling",
+      "transitions": [
+        {
+          "from": "cooling",
+          "to": "fault",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "fault",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "cooling",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CRAH3",
+      "area": "cooling",
+      "name": "CRAH-3 (chilled water, EC fans)",
+      "type": "computer_room_air_handler",
+      "attributes": {
+        "sensibleKW": 300,
+        "airflowM3h": 52000
+      },
+      "states": [
+        {
+          "id": "cooling",
+          "category": "running"
+        },
+        {
+          "id": "fault",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "cooling",
+      "transitions": [
+        {
+          "from": "cooling",
+          "to": "fault",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "fault",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "cooling",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CRAH4",
+      "area": "cooling",
+      "name": "CRAH-4 (chilled water, EC fans)",
+      "type": "computer_room_air_handler",
+      "attributes": {
+        "sensibleKW": 300,
+        "airflowM3h": 52000
+      },
+      "states": [
+        {
+          "id": "cooling",
+          "category": "running"
+        },
+        {
+          "id": "fault",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "cooling",
+      "transitions": [
+        {
+          "from": "cooling",
+          "to": "fault",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "fault",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "cooling",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CRAH5",
+      "area": "cooling",
+      "name": "CRAH-5 (chilled water, EC fans)",
+      "type": "computer_room_air_handler",
+      "attributes": {
+        "sensibleKW": 300,
+        "airflowM3h": 52000
+      },
+      "states": [
+        {
+          "id": "cooling",
+          "category": "running"
+        },
+        {
+          "id": "fault",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "cooling",
+      "transitions": [
+        {
+          "from": "cooling",
+          "to": "fault",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "fault",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "cooling",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CRAH6",
+      "area": "cooling",
+      "name": "CRAH-6 (chilled water, EC fans)",
+      "type": "computer_room_air_handler",
+      "attributes": {
+        "sensibleKW": 300,
+        "airflowM3h": 52000
+      },
+      "states": [
+        {
+          "id": "cooling",
+          "category": "running"
+        },
+        {
+          "id": "fault",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "cooling",
+      "transitions": [
+        {
+          "from": "cooling",
+          "to": "fault",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "fault",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "cooling",
+          "when": "workOrder.completed"
+        }
+      ]
+    },
+    {
+      "id": "CH1",
+      "area": "cooling",
+      "name": "Chiller 1 (lead, 450 t water-cooled)",
+      "type": "centrifugal_chiller",
+      "attributes": {
+        "capacityKW": 1580
+      },
+      "states": [
+        {
+          "id": "running",
+          "category": "running"
+        },
+        {
+          "id": "standby",
+          "category": "standby"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "running",
+      "transitions": [
+        {
+          "from": "running",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "running",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "30s"
+    },
+    {
+      "id": "CH2",
+      "area": "cooling",
+      "name": "Chiller 2 (lag, 450 t water-cooled)",
+      "type": "centrifugal_chiller",
+      "attributes": {
+        "capacityKW": 1580
+      },
+      "states": [
+        {
+          "id": "standby",
+          "category": "standby"
+        },
+        {
+          "id": "running",
+          "category": "running"
+        },
+        {
+          "id": "tripped",
+          "category": "down"
+        },
+        {
+          "id": "repair",
+          "category": "maintenance"
+        }
+      ],
+      "initialState": "standby",
+      "transitions": [
+        {
+          "from": "standby",
+          "to": "running",
+          "when": "asset('CH1').category != 'running'",
+          "priority": 5
+        },
+        {
+          "from": "running",
+          "to": "standby",
+          "when": "asset('CH1').category == 'running'",
+          "after": "20m"
+        },
+        {
+          "from": "running",
+          "to": "tripped",
+          "when": "failure.active",
+          "priority": 10
+        },
+        {
+          "from": "tripped",
+          "to": "repair",
+          "when": "workOrder.started"
+        },
+        {
+          "from": "repair",
+          "to": "standby",
+          "when": "workOrder.completed"
+        }
+      ],
+      "checkEvery": "30s"
+    }
+  ],
+  "demand": [
+    {
+      "id": "it_load",
+      "kind": "profile",
+      "table": "capacity_snapshots",
+      "every": "15m",
+      "quantity": "1150 - 75 * cycle(1d, 'sine') - (time.dayOfWeek >= 6 ? 40 : 0) + drift(1.4) + normal(0, 4)",
+      "fields": {
+        "snapshot_id": "id('CAP')",
+        "snapshot_utc": "time.now",
+        "it_load_kw": "event.quantity",
+        "ups_a_load_pct": "signal('Hall3.UPSA.LoadPct') else 0",
+        "ups_b_load_pct": "signal('Hall3.UPSB.LoadPct') else 0",
+        "chiller_kw": "signal('Hall3.CH1.PowerKW') + signal('Hall3.CH2.PowerKW') else 0",
+        "pue": "signal('Hall3.Site.PUE') else 0",
+        "crah_units_running": "(asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)",
+        "max_rack_inlet_c": "max(signal('Hall3.RowA.RackInletC'), signal('Hall3.RowB.RackInletC'), signal('Hall3.RowC.RackInletC'), signal('Hall3.RowD.RackInletC')) else 0",
+        "power_headroom_kw": "1500 - event.quantity"
+      }
+    },
+    {
+      "id": "changes",
+      "kind": "calendar",
+      "table": "change_requests",
+      "every": "19h",
+      "quantity": 1,
+      "due": "uniform(1d, 5d)",
+      "fields": {
+        "change_id": "id('CHG')",
+        "title": "choice('Replace UPS battery monitoring card', 'BMS controller firmware patch', 'Install 4 new racks in Row D', 'Replace CRAH filters', 'Rebalance Row B branch circuits', 'Tighten PDU busbar connections (IR finding)', 'Update chiller sequencing setpoints', 'Add rack power monitoring to Row A')",
+        "asset_id": "choice('UPSA', 'UPSB', 'PDUA1', 'PDUB2', 'CRAH5', 'CH2', 'GEN1', 'PDUB1')",
+        "category": "weighted('standard', 5, 'normal', 3, 'emergency', 1)",
+        "risk": "weighted('low', 5, 'medium', 3, 'high', 1)",
+        "requested_utc": "time.now",
+        "planned_start_utc": "time.now + event.due",
+        "planned_end_utc": "time.now + event.due + 3h",
+        "implementer": "choice('Facility electrical team', 'Facility mechanical team', 'Controls contractor', 'IT deployment team')",
+        "status": "'scheduled'"
+      }
+    }
+  ],
+  "people": {
+    "shifts": [
+      {
+        "id": "days",
+        "name": "Day shift",
+        "startHour": 11,
+        "hours": 8
+      },
+      {
+        "id": "swings",
+        "name": "Swing shift",
+        "startHour": 19,
+        "hours": 8
+      },
+      {
+        "id": "nights",
+        "name": "Night shift",
+        "startHour": 3,
+        "hours": 8
+      }
+    ],
+    "roles": [
+      {
+        "id": "cft",
+        "name": "Critical facilities technician"
+      },
+      {
+        "id": "hvac_tech",
+        "name": "HVAC mechanic"
+      },
+      {
+        "id": "chief_engineer",
+        "name": "Chief engineer"
+      },
+      {
+        "id": "noc",
+        "name": "Operations center analyst"
+      }
+    ],
+    "skills": [
+      {
+        "id": "electrical",
+        "name": "Medium and low voltage electrical"
+      },
+      {
+        "id": "hvac",
+        "name": "Chilled water and CRAH mechanical"
+      },
+      {
+        "id": "controls",
+        "name": "BMS and EPMS controls"
+      }
+    ],
+    "people": [
+      {
+        "id": "mokafor",
+        "name": "Michael Okafor",
+        "role": "cft",
+        "shift": "days",
+        "skills": [
+          "electrical",
+          "controls"
+        ]
+      },
+      {
+        "id": "jbrennan",
+        "name": "Julia Brennan",
+        "role": "hvac_tech",
+        "shift": "days",
+        "skills": [
+          "hvac"
+        ]
+      },
+      {
+        "id": "tramirez",
+        "name": "Tomas Ramirez",
+        "role": "cft",
+        "shift": "swings",
+        "skills": [
+          "electrical",
+          "hvac"
+        ]
+      },
+      {
+        "id": "kwalsh",
+        "name": "Kara Walsh",
+        "role": "hvac_tech",
+        "shift": "swings",
+        "skills": [
+          "hvac",
+          "controls"
+        ]
+      },
+      {
+        "id": "dnguyen",
+        "name": "Duc Nguyen",
+        "role": "cft",
+        "shift": "nights",
+        "skills": [
+          "electrical",
+          "hvac"
+        ]
+      },
+      {
+        "id": "aschultz",
+        "name": "Anna Schultz",
+        "role": "chief_engineer",
+        "shift": "days",
+        "skills": [
+          "electrical",
+          "hvac",
+          "controls"
+        ]
+      },
+      {
+        "id": "pshah",
+        "name": "Priya Shah",
+        "role": "noc",
+        "shift": "days",
+        "skills": []
+      },
+      {
+        "id": "lbecker",
+        "name": "Lewis Becker",
+        "role": "noc",
+        "shift": "nights",
+        "skills": []
+      }
+    ]
+  },
+  "maintenance": {
+    "preventive": [
+      {
+        "id": "crah1_filters",
+        "asset": "CRAH1",
+        "name": "CRAH-1 filter change and belt-free fan inspection",
+        "every": "30d",
+        "startHour": 13,
+        "duration": "normal(90m, 15m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "crah2_filters",
+        "asset": "CRAH2",
+        "name": "CRAH-2 filter change and belt-free fan inspection",
+        "every": "30d",
+        "startHour": 14,
+        "duration": "normal(90m, 15m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "crah3_filters",
+        "asset": "CRAH3",
+        "name": "CRAH-3 filter change and belt-free fan inspection",
+        "every": "30d",
+        "startHour": 15,
+        "duration": "normal(90m, 15m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "crah4_filters",
+        "asset": "CRAH4",
+        "name": "CRAH-4 filter change and belt-free fan inspection",
+        "every": "30d",
+        "startHour": 16,
+        "duration": "normal(90m, 15m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "crah5_filters",
+        "asset": "CRAH5",
+        "name": "CRAH-5 filter change and belt-free fan inspection",
+        "every": "30d",
+        "startHour": 13,
+        "duration": "normal(90m, 15m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "crah6_filters",
+        "asset": "CRAH6",
+        "name": "CRAH-6 filter change and belt-free fan inspection",
+        "every": "30d",
+        "startHour": 14,
+        "duration": "normal(90m, 15m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "ch2_monthly",
+        "asset": "CH2",
+        "name": "Chiller 2 monthly inspection and oil analysis",
+        "every": "30d",
+        "startHour": 14,
+        "duration": "normal(3h, 30m)",
+        "skill": "hvac",
+        "state": "repair"
+      },
+      {
+        "id": "upsa_quarterly",
+        "asset": "UPSA",
+        "name": "UPS A quarterly PM (maintenance bypass)",
+        "every": "90d",
+        "startHour": 14,
+        "duration": "normal(4h, 30m)",
+        "skill": "electrical",
+        "state": "repair"
+      }
+    ]
+  },
+  "failures": [
+    {
+      "id": "utila_outage",
+      "asset": "UTILA",
+      "name": "Utility feed A outage (upstream fault)",
+      "mtbf": 1100,
+      "mttr": "lognormal(50m, 30m)",
+      "skill": "electrical",
+      "detection": 0,
+      "category": "unplanned"
+    },
+    {
+      "id": "utilb_outage",
+      "asset": "UTILB",
+      "name": "Utility feed B outage (upstream fault)",
+      "mtbf": 1100,
+      "mttr": "lognormal(50m, 30m)",
+      "skill": "electrical",
+      "detection": 0,
+      "category": "unplanned"
+    },
+    {
+      "id": "upsa_battery",
+      "asset": "UPSA",
+      "name": "UPS A battery string fault (cell over-temperature)",
+      "mtbf": 2600,
+      "mttr": "normal(3h, 40m)",
+      "skill": "electrical",
+      "detection": 3,
+      "category": "unplanned"
+    },
+    {
+      "id": "upsb_battery",
+      "asset": "UPSB",
+      "name": "UPS B battery string fault (cell over-temperature)",
+      "mtbf": 2600,
+      "mttr": "normal(3h, 40m)",
+      "skill": "electrical",
+      "detection": 3,
+      "category": "unplanned"
+    },
+    {
+      "id": "pdua2_breaker",
+      "asset": "PDUA2",
+      "name": "PDU A2 main breaker trip",
+      "mtbf": 3500,
+      "mttr": "normal(70m, 20m)",
+      "skill": "electrical",
+      "detection": 1,
+      "category": "unplanned"
+    },
+    {
+      "id": "pdub4_breaker",
+      "asset": "PDUB4",
+      "name": "PDU B4 main breaker trip",
+      "mtbf": 3500,
+      "mttr": "normal(70m, 20m)",
+      "skill": "electrical",
+      "detection": 1,
+      "category": "unplanned"
+    },
+    {
+      "id": "crah1_fan",
+      "asset": "CRAH1",
+      "name": "CRAH-1 EC fan motor bearing failure",
+      "mtbf": 3000,
+      "mttr": "normal(4h, 1h)",
+      "skill": "hvac",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "crah2_fan",
+      "asset": "CRAH2",
+      "name": "CRAH-2 EC fan motor bearing failure",
+      "mtbf": 3000,
+      "mttr": "normal(4h, 1h)",
+      "skill": "hvac",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "crah3_fan",
+      "asset": "CRAH3",
+      "name": "CRAH-3 EC fan motor bearing failure",
+      "mtbf": 4000,
+      "mttr": "normal(4h, 1h)",
+      "skill": "hvac",
+      "detection": 2,
+      "category": "unplanned",
+      "symptoms": [
+        {
+          "signal": "Hall3.CRAH3.FanVibMmS",
+          "change": "5.5 * pow(failure.warning, 2)",
+          "leadHours": 72
+        }
+      ]
+    },
+    {
+      "id": "crah4_fan",
+      "asset": "CRAH4",
+      "name": "CRAH-4 EC fan motor bearing failure",
+      "mtbf": 3000,
+      "mttr": "normal(4h, 1h)",
+      "skill": "hvac",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "crah5_fan",
+      "asset": "CRAH5",
+      "name": "CRAH-5 EC fan motor bearing failure",
+      "mtbf": 3000,
+      "mttr": "normal(4h, 1h)",
+      "skill": "hvac",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "crah6_fan",
+      "asset": "CRAH6",
+      "name": "CRAH-6 EC fan motor bearing failure",
+      "mtbf": 3000,
+      "mttr": "normal(4h, 1h)",
+      "skill": "hvac",
+      "detection": 2,
+      "category": "unplanned"
+    },
+    {
+      "id": "ch1_trip",
+      "asset": "CH1",
+      "name": "Chiller 1 compressor trip (low refrigerant pressure)",
+      "mtbf": 650,
+      "mttr": "normal(90m, 25m)",
+      "skill": "hvac",
+      "detection": 1,
+      "category": "unplanned"
+    },
+    {
+      "id": "ch2_trip",
+      "asset": "CH2",
+      "name": "Chiller 2 compressor trip (low refrigerant pressure)",
+      "mtbf": 650,
+      "mttr": "normal(90m, 25m)",
+      "skill": "hvac",
+      "detection": 1,
+      "category": "unplanned"
+    }
+  ],
+  "tables": {
+    "core": {
+      "rename": {
+        "work_orders": "Facility Work Orders",
+        "downtime_events": "Outage Events"
+      }
+    },
+    "domain": [
+      {
+        "name": "incidents",
+        "description": "Incidents raised by the operations center (one per detected equipment failure)",
+        "key": "incident_id",
+        "columns": [
+          {
+            "name": "incident_id",
+            "type": "text",
+            "description": "Incident number"
+          },
+          {
+            "name": "asset_id",
+            "type": "text",
+            "description": "Failed equipment"
+          },
+          {
+            "name": "system",
+            "type": "text",
+            "description": "electrical or mechanical"
+          },
+          {
+            "name": "severity",
+            "type": "text",
+            "description": "sev1 (customer impact) to sev4"
+          },
+          {
+            "name": "title",
+            "type": "text",
+            "description": "Short description"
+          },
+          {
+            "name": "opened_utc",
+            "type": "timestamp",
+            "description": "Detected"
+          },
+          {
+            "name": "resolved_utc",
+            "type": "timestamp",
+            "description": "Service restored"
+          },
+          {
+            "name": "duration_minutes",
+            "type": "number",
+            "unit": "min",
+            "description": "Outage duration"
+          },
+          {
+            "name": "downtime_id",
+            "type": "text",
+            "description": "Outage event"
+          },
+          {
+            "name": "work_order_id",
+            "type": "text",
+            "description": "Facility work order"
+          },
+          {
+            "name": "redundancy_lost",
+            "type": "boolean",
+            "description": "The failure removed redundancy (N+1 or 2N)"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "open or resolved"
+          }
+        ]
+      },
+      {
+        "name": "change_requests",
+        "description": "Planned changes under the change management process",
+        "key": "change_id",
+        "columns": [
+          {
+            "name": "change_id",
+            "type": "text",
+            "description": "Change number"
+          },
+          {
+            "name": "title",
+            "type": "text",
+            "description": "What is changed"
+          },
+          {
+            "name": "asset_id",
+            "type": "text",
+            "description": "Equipment affected"
+          },
+          {
+            "name": "category",
+            "type": "text",
+            "description": "standard, normal or emergency"
+          },
+          {
+            "name": "risk",
+            "type": "text",
+            "description": "low, medium or high"
+          },
+          {
+            "name": "requested_utc",
+            "type": "timestamp",
+            "description": "Raised"
+          },
+          {
+            "name": "planned_start_utc",
+            "type": "timestamp",
+            "description": "Window start"
+          },
+          {
+            "name": "planned_end_utc",
+            "type": "timestamp",
+            "description": "Window end"
+          },
+          {
+            "name": "completed_utc",
+            "type": "timestamp",
+            "description": "Closed"
+          },
+          {
+            "name": "implementer",
+            "type": "text",
+            "description": "Who implements it"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "scheduled, implemented or completed"
+          }
+        ]
+      },
+      {
+        "name": "alarms",
+        "description": "Building and electrical monitoring alarms (BMS / EPMS)",
+        "key": "alarm_id",
+        "columns": [
+          {
+            "name": "alarm_id",
+            "type": "text",
+            "description": "Alarm id"
+          },
+          {
+            "name": "source",
+            "type": "text",
+            "description": "Equipment or zone"
+          },
+          {
+            "name": "point",
+            "type": "text",
+            "description": "Monitored point"
+          },
+          {
+            "name": "message",
+            "type": "text",
+            "description": "Alarm text"
+          },
+          {
+            "name": "severity",
+            "type": "text",
+            "description": "critical, major, minor or info"
+          },
+          {
+            "name": "value",
+            "type": "number",
+            "description": "Value at the alarm (when numeric)"
+          },
+          {
+            "name": "raised_utc",
+            "type": "timestamp",
+            "description": "Raised"
+          },
+          {
+            "name": "system",
+            "type": "text",
+            "description": "BMS or EPMS"
+          }
+        ]
+      },
+      {
+        "name": "capacity_snapshots",
+        "description": "IT load and infrastructure headroom every 15 minutes (DCIM)",
+        "key": "snapshot_id",
+        "columns": [
+          {
+            "name": "snapshot_id",
+            "type": "text",
+            "description": "Snapshot id"
+          },
+          {
+            "name": "snapshot_utc",
+            "type": "timestamp",
+            "description": "Taken"
+          },
+          {
+            "name": "it_load_kw",
+            "type": "number",
+            "unit": "kW",
+            "description": "IT load"
+          },
+          {
+            "name": "ups_a_load_pct",
+            "type": "number",
+            "unit": "%",
+            "description": "UPS A load"
+          },
+          {
+            "name": "ups_b_load_pct",
+            "type": "number",
+            "unit": "%",
+            "description": "UPS B load"
+          },
+          {
+            "name": "chiller_kw",
+            "type": "number",
+            "unit": "kW",
+            "description": "Chiller input power"
+          },
+          {
+            "name": "pue",
+            "type": "number",
+            "description": "PUE at the snapshot"
+          },
+          {
+            "name": "crah_units_running",
+            "type": "integer",
+            "description": "CRAH units cooling"
+          },
+          {
+            "name": "max_rack_inlet_c",
+            "type": "number",
+            "unit": "degC",
+            "description": "Warmest cold-aisle reading"
+          },
+          {
+            "name": "power_headroom_kw",
+            "type": "number",
+            "unit": "kW",
+            "description": "Remaining 2N IT capacity (1,500 kW per side)"
+          }
+        ]
+      },
+      {
+        "name": "generator_holds",
+        "description": "Generator start tests that failed and kept the generator from being counted as available until retested",
+        "key": "hold_id",
+        "columns": [
+          {
+            "name": "hold_id",
+            "type": "text",
+            "description": "Hold number"
+          },
+          {
+            "name": "asset_id",
+            "type": "text",
+            "description": "Generator"
+          },
+          {
+            "name": "check_id",
+            "type": "text",
+            "description": "Test that failed"
+          },
+          {
+            "name": "parameter",
+            "type": "text",
+            "description": "Measured value that failed"
+          },
+          {
+            "name": "reason",
+            "type": "text",
+            "description": "Why the test failed"
+          },
+          {
+            "name": "measured_value",
+            "type": "number",
+            "description": "Value measured"
+          },
+          {
+            "name": "opened_utc",
+            "type": "timestamp",
+            "description": "Test failed"
+          },
+          {
+            "name": "closed_utc",
+            "type": "timestamp",
+            "description": "Retest passed"
+          },
+          {
+            "name": "disposition",
+            "type": "text",
+            "description": "What was done"
+          },
+          {
+            "name": "status",
+            "type": "text",
+            "description": "on_hold or released"
+          }
+        ]
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "incident_utila_outage",
+      "on": "failure.detected:utila_outage",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'electrical'",
+        "severity": "'sev2'",
+        "title": "'Utility feed A outage (upstream fault)'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_utila_outage",
+      "on": "failure.repaired:utila_outage",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_utilb_outage",
+      "on": "failure.detected:utilb_outage",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'electrical'",
+        "severity": "'sev2'",
+        "title": "'Utility feed B outage (upstream fault)'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_utilb_outage",
+      "on": "failure.repaired:utilb_outage",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_upsa_battery",
+      "on": "failure.detected:upsa_battery",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'electrical'",
+        "severity": "'sev2'",
+        "title": "'UPS A battery string fault (cell over-temperature)'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_upsa_battery",
+      "on": "failure.repaired:upsa_battery",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_upsb_battery",
+      "on": "failure.detected:upsb_battery",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'electrical'",
+        "severity": "'sev2'",
+        "title": "'UPS B battery string fault (cell over-temperature)'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_upsb_battery",
+      "on": "failure.repaired:upsb_battery",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_pdua2_breaker",
+      "on": "failure.detected:pdua2_breaker",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'electrical'",
+        "severity": "'sev2'",
+        "title": "'PDU A2 main breaker trip'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_pdua2_breaker",
+      "on": "failure.repaired:pdua2_breaker",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_pdub4_breaker",
+      "on": "failure.detected:pdub4_breaker",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'electrical'",
+        "severity": "'sev2'",
+        "title": "'PDU B4 main breaker trip'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_pdub4_breaker",
+      "on": "failure.repaired:pdub4_breaker",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_crah1_fan",
+      "on": "failure.detected:crah1_fan",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev3'",
+        "title": "'CRAH-1 EC fan motor bearing failure'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_crah1_fan",
+      "on": "failure.repaired:crah1_fan",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_crah2_fan",
+      "on": "failure.detected:crah2_fan",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev3'",
+        "title": "'CRAH-2 EC fan motor bearing failure'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_crah2_fan",
+      "on": "failure.repaired:crah2_fan",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_crah3_fan",
+      "on": "failure.detected:crah3_fan",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev3'",
+        "title": "'CRAH-3 EC fan motor bearing failure'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_crah3_fan",
+      "on": "failure.repaired:crah3_fan",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_crah4_fan",
+      "on": "failure.detected:crah4_fan",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev3'",
+        "title": "'CRAH-4 EC fan motor bearing failure'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_crah4_fan",
+      "on": "failure.repaired:crah4_fan",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_crah5_fan",
+      "on": "failure.detected:crah5_fan",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev3'",
+        "title": "'CRAH-5 EC fan motor bearing failure'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_crah5_fan",
+      "on": "failure.repaired:crah5_fan",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_crah6_fan",
+      "on": "failure.detected:crah6_fan",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev3'",
+        "title": "'CRAH-6 EC fan motor bearing failure'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_crah6_fan",
+      "on": "failure.repaired:crah6_fan",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_ch1_trip",
+      "on": "failure.detected:ch1_trip",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev2'",
+        "title": "'Chiller 1 compressor trip (low refrigerant pressure)'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_ch1_trip",
+      "on": "failure.repaired:ch1_trip",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "incident_ch2_trip",
+      "on": "failure.detected:ch2_trip",
+      "table": "incidents",
+      "action": "insert",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "asset_id": "event.asset",
+        "system": "'mechanical'",
+        "severity": "'sev1'",
+        "title": "'Chiller 2 compressor trip (low refrigerant pressure)'",
+        "opened_utc": "time.now",
+        "downtime_id": "event.downtime",
+        "work_order_id": "event.workOrder",
+        "redundancy_lost": "true",
+        "status": "'open'"
+      }
+    },
+    {
+      "id": "resolve_ch2_trip",
+      "on": "failure.repaired:ch2_trip",
+      "table": "incidents",
+      "action": "update",
+      "key": "'INC-' + event.downtime",
+      "set": {
+        "resolved_utc": "time.now",
+        "duration_minutes": "event.downtimeDuration",
+        "status": "'resolved'"
+      }
+    },
+    {
+      "id": "alarm_utila_loss",
+      "on": "asset.state:UTILA:outage",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'UTILA'",
+        "point": "'Main breaker voltage'",
+        "message": "'Utility feed A loss of voltage'",
+        "severity": "'critical'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_upsa_battery",
+      "on": "asset.state:UPSA:on_battery",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'UPSA'",
+        "point": "'Inverter source'",
+        "message": "'UPS A on battery'",
+        "severity": "'critical'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_upsa_bypass",
+      "on": "asset.state:UPSA:bypass",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'UPSA'",
+        "point": "'Output source'",
+        "message": "'UPS A transferred to static bypass'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_utilb_loss",
+      "on": "asset.state:UTILB:outage",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'UTILB'",
+        "point": "'Main breaker voltage'",
+        "message": "'Utility feed B loss of voltage'",
+        "severity": "'critical'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_upsb_battery",
+      "on": "asset.state:UPSB:on_battery",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'UPSB'",
+        "point": "'Inverter source'",
+        "message": "'UPS B on battery'",
+        "severity": "'critical'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_upsb_bypass",
+      "on": "asset.state:UPSB:bypass",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'UPSB'",
+        "point": "'Output source'",
+        "message": "'UPS B transferred to static bypass'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_gen_run",
+      "on": "asset.state:GEN1:running",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'GEN1'",
+        "point": "'Engine run status'",
+        "message": "'Generator 1 running on load (ATS transfer)'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_gen_exercise",
+      "on": "asset.state:GEN1:exercise",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'GEN1'",
+        "point": "'Engine run status'",
+        "message": "'Generator 1 weekly no-load exercise'",
+        "severity": "'info'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "alarm_crah1_fault",
+      "on": "asset.state:CRAH1:fault",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CRAH1'",
+        "point": "'Fan status'",
+        "message": "'CRAH-1 fan failure'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_crah2_fault",
+      "on": "asset.state:CRAH2:fault",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CRAH2'",
+        "point": "'Fan status'",
+        "message": "'CRAH-2 fan failure'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_crah3_fault",
+      "on": "asset.state:CRAH3:fault",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CRAH3'",
+        "point": "'Fan status'",
+        "message": "'CRAH-3 fan failure'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_crah4_fault",
+      "on": "asset.state:CRAH4:fault",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CRAH4'",
+        "point": "'Fan status'",
+        "message": "'CRAH-4 fan failure'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_crah5_fault",
+      "on": "asset.state:CRAH5:fault",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CRAH5'",
+        "point": "'Fan status'",
+        "message": "'CRAH-5 fan failure'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_crah6_fault",
+      "on": "asset.state:CRAH6:fault",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CRAH6'",
+        "point": "'Fan status'",
+        "message": "'CRAH-6 fan failure'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_ch1_trip",
+      "on": "asset.state:CH1:tripped",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CH1'",
+        "point": "'Compressor status'",
+        "message": "'Chiller 1 compressor trip'",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_ch2_start",
+      "on": "asset.state:CH2:running",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'CH2'",
+        "point": "'Run status'",
+        "message": "'Lag chiller 2 started'",
+        "severity": "'minor'",
+        "raised_utc": "time.now",
+        "system": "'BMS'"
+      }
+    },
+    {
+      "id": "alarm_rowa_hot",
+      "on": "timer:15m",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "when": "signal('Hall3.RowA.RackInletC') > 27 [degC]",
+      "set": {
+        "source": "'RowA'",
+        "point": "'Cold aisle temperature'",
+        "message": "format('Row A rack inlet high: {0:0.0} degC', signal('Hall3.RowA.RackInletC'))",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'",
+        "value": "signal('Hall3.RowA.RackInletC')"
+      }
+    },
+    {
+      "id": "alarm_rowb_hot",
+      "on": "timer:15m",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "when": "signal('Hall3.RowB.RackInletC') > 27 [degC]",
+      "set": {
+        "source": "'RowB'",
+        "point": "'Cold aisle temperature'",
+        "message": "format('Row B rack inlet high: {0:0.0} degC', signal('Hall3.RowB.RackInletC'))",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'",
+        "value": "signal('Hall3.RowB.RackInletC')"
+      }
+    },
+    {
+      "id": "alarm_rowc_hot",
+      "on": "timer:15m",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "when": "signal('Hall3.RowC.RackInletC') > 27 [degC]",
+      "set": {
+        "source": "'RowC'",
+        "point": "'Cold aisle temperature'",
+        "message": "format('Row C rack inlet high: {0:0.0} degC', signal('Hall3.RowC.RackInletC'))",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'",
+        "value": "signal('Hall3.RowC.RackInletC')"
+      }
+    },
+    {
+      "id": "alarm_rowd_hot",
+      "on": "timer:15m",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "when": "signal('Hall3.RowD.RackInletC') > 27 [degC]",
+      "set": {
+        "source": "'RowD'",
+        "point": "'Cold aisle temperature'",
+        "message": "format('Row D rack inlet high: {0:0.0} degC', signal('Hall3.RowD.RackInletC'))",
+        "severity": "'major'",
+        "raised_utc": "time.now",
+        "system": "'BMS'",
+        "value": "signal('Hall3.RowD.RackInletC')"
+      }
+    },
+    {
+      "id": "change_implemented",
+      "on": "timer:1h",
+      "table": "change_requests",
+      "action": "update",
+      "key": "row.change_id",
+      "when": "row.status == 'scheduled' and time.now > row.planned_end_utc",
+      "set": {
+        "status": "'completed'",
+        "completed_utc": "time.now"
+      }
+    },
+    {
+      "id": "pdu_change_ticket",
+      "on": "story:row_c_warm.pdu_change",
+      "table": "change_requests",
+      "action": "insert",
+      "key": "format('CHG-PDU-{0:000}', event.occurrence)",
+      "set": {
+        "title": "'PDU A3 firmware upgrade (load transferred to B side during the window)'",
+        "asset_id": "'PDUA3'",
+        "category": "'normal'",
+        "risk": "'medium'",
+        "requested_utc": "time.now - 3d",
+        "planned_start_utc": "time.now",
+        "planned_end_utc": "time.now + 2h",
+        "implementer": "'Vendor field engineer'",
+        "status": "'implemented'"
+      }
+    },
+    {
+      "id": "pdu_change_alarm",
+      "on": "story:row_c_warm.pdu_change",
+      "table": "alarms",
+      "action": "insert",
+      "key": "id('ALM')",
+      "set": {
+        "source": "'PDUA3'",
+        "point": "'Output load'",
+        "message": "'PDU A3 output load below threshold (load on B side)'",
+        "severity": "'minor'",
+        "raised_utc": "time.now",
+        "system": "'EPMS'"
+      }
+    },
+    {
+      "id": "crah3_rca",
+      "on": "story:crah3_fan.rca_opened",
+      "table": "change_requests",
+      "action": "insert",
+      "key": "format('CHG-CRAH3-{0:000}', event.occurrence)",
+      "set": {
+        "title": "'Emergency: replace CRAH-3 chilled water valve actuator'",
+        "asset_id": "'CRAH3'",
+        "category": "'emergency'",
+        "risk": "'low'",
+        "requested_utc": "time.now",
+        "planned_start_utc": "time.now + 2h",
+        "planned_end_utc": "time.now + 8h",
+        "implementer": "'Mechanical contractor'",
+        "status": "'scheduled'"
+      }
+    }
+  ],
+  "signals": [
+    {
+      "tag": "Hall3.IT.LoadKW",
+      "name": "Data hall IT load",
+      "unit": "kW",
+      "type": "number",
+      "sample": "1m",
+      "formula": "latest('capacity_snapshots', 'it_load_kw', 1150) + noise(5)",
+      "range": [
+        0,
+        1800
+      ]
+    },
+    {
+      "tag": "Hall3.Site.OutdoorAirC",
+      "name": "Outdoor air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "5m",
+      "formula": "9 - 5 * cycle(1d, 'sine') - drift(0.12) + noise(0.3)",
+      "range": [
+        -25,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.UTILA.State",
+      "asset": "UTILA",
+      "name": "Utility feed A state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.UTILA.VoltageKV",
+      "asset": "UTILA",
+      "name": "Utility feed A voltage",
+      "unit": "kV",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? 13.2 + noise(0.05) : 0",
+      "range": [
+        0,
+        15
+      ]
+    },
+    {
+      "tag": "Hall3.UTILB.State",
+      "asset": "UTILB",
+      "name": "Utility feed B state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.UTILB.VoltageKV",
+      "asset": "UTILB",
+      "name": "Utility feed B voltage",
+      "unit": "kV",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? 13.2 + noise(0.05) : 0",
+      "range": [
+        0,
+        15
+      ]
+    },
+    {
+      "tag": "Hall3.UPSA.State",
+      "asset": "UPSA",
+      "name": "UPS A state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.UPSA.OutputKW",
+      "asset": "UPSA",
+      "name": "UPS A output power",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.PDUA1.LoadKW') + signal('Hall3.PDUA2.LoadKW') + signal('Hall3.PDUA3.LoadKW') + signal('Hall3.PDUA4.LoadKW') : 0",
+      "range": [
+        0,
+        1600
+      ]
+    },
+    {
+      "tag": "Hall3.UPSA.LoadPct",
+      "asset": "UPSA",
+      "name": "UPS A load",
+      "unit": "%",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? 100 * signal('Hall3.UPSA.OutputKW') / 1500 [kW] : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.UPSA.BatteryChargePct",
+      "asset": "UPSA",
+      "name": "UPS A battery state of charge",
+      "unit": "%",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.state == 'on_battery' ? clamp(100 - 9 * time.minutesInState / 1m, 5, 100) : 100 - 0.2 * abs(noise(1))",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.UPSB.State",
+      "asset": "UPSB",
+      "name": "UPS B state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.UPSB.OutputKW",
+      "asset": "UPSB",
+      "name": "UPS B output power",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.PDUB1.LoadKW') + signal('Hall3.PDUB2.LoadKW') + signal('Hall3.PDUB3.LoadKW') + signal('Hall3.PDUB4.LoadKW') : 0",
+      "range": [
+        0,
+        1600
+      ]
+    },
+    {
+      "tag": "Hall3.UPSB.LoadPct",
+      "asset": "UPSB",
+      "name": "UPS B load",
+      "unit": "%",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? 100 * signal('Hall3.UPSB.OutputKW') / 1500 [kW] : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.UPSB.BatteryChargePct",
+      "asset": "UPSB",
+      "name": "UPS B battery state of charge",
+      "unit": "%",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.state == 'on_battery' ? clamp(100 - 9 * time.minutesInState / 1m, 5, 100) : 100 - 0.2 * abs(noise(1))",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.GEN1.State",
+      "asset": "GEN1",
+      "name": "Generator 1 state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.GEN1.OutputKW",
+      "asset": "GEN1",
+      "name": "Generator 1 output power",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.state == 'running' ? (asset('UTILA').category != 'running' ? signal('Hall3.UPSA.OutputKW') * 1.04 + 160 [kW] : 0) + (asset('UTILB').category != 'running' ? signal('Hall3.UPSB.OutputKW') * 1.04 + 160 [kW] : 0) + noise(6) : self.state == 'exercise' ? 40 + noise(2) : 0",
+      "range": [
+        0,
+        2600
+      ]
+    },
+    {
+      "tag": "Hall3.GEN1.CoolantC",
+      "asset": "GEN1",
+      "name": "Generator 1 coolant temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? ramp(43, 84, 12m) + noise(0.4) : 43 + noise(0.3)",
+      "range": [
+        0,
+        110
+      ]
+    },
+    {
+      "tag": "Hall3.PDUA1.LoadKW",
+      "asset": "PDUA1",
+      "name": "PDU A1 output (Row A)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.27 * (asset('PDUB1').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUB1.LoadKW",
+      "asset": "PDUB1",
+      "name": "PDU B1 output (Row A)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.27 * (asset('PDUA1').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUA2.LoadKW",
+      "asset": "PDUA2",
+      "name": "PDU A2 output (Row B)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.25 * (asset('PDUB2').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUB2.LoadKW",
+      "asset": "PDUB2",
+      "name": "PDU B2 output (Row B)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.25 * (asset('PDUA2').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUA3.LoadKW",
+      "asset": "PDUA3",
+      "name": "PDU A3 output (Row C)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.26 * (asset('PDUB3').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUB3.LoadKW",
+      "asset": "PDUB3",
+      "name": "PDU B3 output (Row C)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.26 * (asset('PDUA3').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUA4.LoadKW",
+      "asset": "PDUA4",
+      "name": "PDU A4 output (Row D)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.22 * (asset('PDUB4').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.PDUB4.LoadKW",
+      "asset": "PDUB4",
+      "name": "PDU B4 output (Row D)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "10s",
+      "formula": "self.category == 'running' ? signal('Hall3.IT.LoadKW') * 0.22 * (asset('PDUA4').category == 'running' ? 0.5 : 1) + noise(1.2) : 0",
+      "range": [
+        0,
+        300
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH1.SupplyAirC",
+      "asset": "CRAH1",
+      "name": "CRAH-1 supply air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 18 + noise(0.15) : 23.5 + noise(0.3)",
+      "range": [
+        5,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH1.ReturnAirC",
+      "asset": "CRAH1",
+      "name": "CRAH-1 return air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? signal('Hall3.CRAH1.SupplyAirC') + 0.062 [degC/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.2) : 29 + noise(0.3)",
+      "range": [
+        5,
+        50
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH1.FanPct",
+      "asset": "CRAH1",
+      "name": "CRAH-1 fan speed",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(24 + 0.2 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.8), 20, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH1.ChwValvePct",
+      "asset": "CRAH1",
+      "name": "CRAH-1 chilled water valve position",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(8 + 0.26 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(1.2), 0, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH2.SupplyAirC",
+      "asset": "CRAH2",
+      "name": "CRAH-2 supply air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 18 + noise(0.15) : 23.5 + noise(0.3)",
+      "range": [
+        5,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH2.ReturnAirC",
+      "asset": "CRAH2",
+      "name": "CRAH-2 return air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? signal('Hall3.CRAH2.SupplyAirC') + 0.062 [degC/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.2) : 29 + noise(0.3)",
+      "range": [
+        5,
+        50
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH2.FanPct",
+      "asset": "CRAH2",
+      "name": "CRAH-2 fan speed",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(24 + 0.2 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.8), 20, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH2.ChwValvePct",
+      "asset": "CRAH2",
+      "name": "CRAH-2 chilled water valve position",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(8 + 0.26 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(1.2), 0, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH3.SupplyAirC",
+      "asset": "CRAH3",
+      "name": "CRAH-3 supply air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 18 + noise(0.15) + (story('crah3_fan').active ? 2.2 : 0) : 23.5 + noise(0.3)",
+      "range": [
+        5,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH3.ReturnAirC",
+      "asset": "CRAH3",
+      "name": "CRAH-3 return air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? signal('Hall3.CRAH3.SupplyAirC') + 0.062 [degC/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.2) : 29 + noise(0.3)",
+      "range": [
+        5,
+        50
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH3.FanPct",
+      "asset": "CRAH3",
+      "name": "CRAH-3 fan speed",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(24 + 0.2 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + (story('crah3_fan').active ? 33 : 0) + noise(0.8), 20, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH3.ChwValvePct",
+      "asset": "CRAH3",
+      "name": "CRAH-3 chilled water valve position",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "story('crah3_fan').active ? 35 : self.category == 'running' ? clamp(8 + 0.26 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(1.2), 0, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH4.SupplyAirC",
+      "asset": "CRAH4",
+      "name": "CRAH-4 supply air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 18 + noise(0.15) : 23.5 + noise(0.3)",
+      "range": [
+        5,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH4.ReturnAirC",
+      "asset": "CRAH4",
+      "name": "CRAH-4 return air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? signal('Hall3.CRAH4.SupplyAirC') + 0.062 [degC/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.2) : 29 + noise(0.3)",
+      "range": [
+        5,
+        50
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH4.FanPct",
+      "asset": "CRAH4",
+      "name": "CRAH-4 fan speed",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(24 + 0.2 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.8), 20, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH4.ChwValvePct",
+      "asset": "CRAH4",
+      "name": "CRAH-4 chilled water valve position",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(8 + 0.26 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(1.2), 0, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH5.SupplyAirC",
+      "asset": "CRAH5",
+      "name": "CRAH-5 supply air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 18 + noise(0.15) : 23.5 + noise(0.3)",
+      "range": [
+        5,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH5.ReturnAirC",
+      "asset": "CRAH5",
+      "name": "CRAH-5 return air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? signal('Hall3.CRAH5.SupplyAirC') + 0.062 [degC/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.2) : 29 + noise(0.3)",
+      "range": [
+        5,
+        50
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH5.FanPct",
+      "asset": "CRAH5",
+      "name": "CRAH-5 fan speed",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(24 + 0.2 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.8), 20, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH5.ChwValvePct",
+      "asset": "CRAH5",
+      "name": "CRAH-5 chilled water valve position",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(8 + 0.26 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(1.2), 0, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH6.SupplyAirC",
+      "asset": "CRAH6",
+      "name": "CRAH-6 supply air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 18 + noise(0.15) : 23.5 + noise(0.3)",
+      "range": [
+        5,
+        45
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH6.ReturnAirC",
+      "asset": "CRAH6",
+      "name": "CRAH-6 return air temperature",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? signal('Hall3.CRAH6.SupplyAirC') + 0.062 [degC/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.2) : 29 + noise(0.3)",
+      "range": [
+        5,
+        50
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH6.FanPct",
+      "asset": "CRAH6",
+      "name": "CRAH-6 fan speed",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(24 + 0.2 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(0.8), 20, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH6.ChwValvePct",
+      "asset": "CRAH6",
+      "name": "CRAH-6 chilled water valve position",
+      "unit": "%",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? clamp(8 + 0.26 [%/kW] * signal('Hall3.IT.LoadKW') * 1.04 / max(1, (asset('CRAH1').category == 'running' ? 1 : 0) + (asset('CRAH2').category == 'running' ? 1 : 0) + (asset('CRAH3').category == 'running' ? 1 : 0) + (asset('CRAH4').category == 'running' ? 1 : 0) + (asset('CRAH5').category == 'running' ? 1 : 0) + (asset('CRAH6').category == 'running' ? 1 : 0)) + noise(1.2), 0, 100) : 0",
+      "range": [
+        0,
+        100
+      ]
+    },
+    {
+      "tag": "Hall3.CRAH3.FanVibMmS",
+      "asset": "CRAH3",
+      "name": "CRAH-3 fan bearing vibration",
+      "unit": "mm/s",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? 1.6 + 0.012 [mm/s/%] * signal('Hall3.CRAH3.FanPct') + noise(0.08) : 0.2 + noise(0.02)",
+      "range": [
+        0,
+        15
+      ]
+    },
+    {
+      "tag": "Hall3.Cooling.FanKW",
+      "name": "CRAH fan power (all units)",
+      "unit": "kW",
+      "type": "number",
+      "sample": "1m",
+      "formula": "11 [kW] * pow(signal('Hall3.CRAH1.FanPct') / 100 [%], 3) + 11 [kW] * pow(signal('Hall3.CRAH2.FanPct') / 100 [%], 3) + 11 [kW] * pow(signal('Hall3.CRAH3.FanPct') / 100 [%], 3) + 11 [kW] * pow(signal('Hall3.CRAH4.FanPct') / 100 [%], 3) + 11 [kW] * pow(signal('Hall3.CRAH5.FanPct') / 100 [%], 3) + 11 [kW] * pow(signal('Hall3.CRAH6.FanPct') / 100 [%], 3)",
+      "range": [
+        0,
+        70
+      ]
+    },
+    {
+      "tag": "Hall3.RowA.RackInletC",
+      "name": "Row A rack inlet temperature (cold aisle, max of sensors)",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "(signal('Hall3.CRAH1.SupplyAirC') + signal('Hall3.CRAH2.SupplyAirC')) / 2 + 4.4 + 0.004 [degC/kW] * signal('Hall3.IT.LoadKW') * 0.27 + noise(0.25)",
+      "range": [
+        10,
+        40
+      ]
+    },
+    {
+      "tag": "Hall3.RowB.RackInletC",
+      "name": "Row B rack inlet temperature (cold aisle, max of sensors)",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "(signal('Hall3.CRAH2.SupplyAirC') + signal('Hall3.CRAH3.SupplyAirC')) / 2 + 4.4 + 0.004 [degC/kW] * signal('Hall3.IT.LoadKW') * 0.25 + noise(0.25)",
+      "range": [
+        10,
+        40
+      ]
+    },
+    {
+      "tag": "Hall3.RowC.RackInletC",
+      "name": "Row C rack inlet temperature (cold aisle, max of sensors)",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "(signal('Hall3.CRAH3.SupplyAirC') + signal('Hall3.CRAH4.SupplyAirC')) / 2 + 4.4 + 0.004 [degC/kW] * signal('Hall3.IT.LoadKW') * 0.26 + noise(0.25)",
+      "range": [
+        10,
+        40
+      ]
+    },
+    {
+      "tag": "Hall3.RowD.RackInletC",
+      "name": "Row D rack inlet temperature (cold aisle, max of sensors)",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "(signal('Hall3.CRAH5.SupplyAirC') + signal('Hall3.CRAH6.SupplyAirC')) / 2 + 4.4 + 0.004 [degC/kW] * signal('Hall3.IT.LoadKW') * 0.22 + noise(0.25)",
+      "range": [
+        10,
+        40
+      ]
+    },
+    {
+      "tag": "Hall3.CH1.State",
+      "asset": "CH1",
+      "name": "Chiller 1 state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.CH1.PowerKW",
+      "asset": "CH1",
+      "name": "Chiller 1 input power",
+      "unit": "kW",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? (signal('Hall3.IT.LoadKW') * 1.06 + signal('Hall3.Cooling.FanKW')) / (asset('CH2').category == 'running' ? 2 : 1) / clamp(6.4 - 0.09 * (signal('Hall3.Site.OutdoorAirC') - 5 [degC]) / 1 [degC], 4, 7.5) + noise(2) : 0",
+      "range": [
+        0,
+        450
+      ]
+    },
+    {
+      "tag": "Hall3.CH2.State",
+      "asset": "CH2",
+      "name": "Chiller 2 state",
+      "type": "text",
+      "sample": "1m",
+      "formula": "self.state"
+    },
+    {
+      "tag": "Hall3.CH2.PowerKW",
+      "asset": "CH2",
+      "name": "Chiller 2 input power",
+      "unit": "kW",
+      "type": "number",
+      "sample": "1m",
+      "formula": "self.category == 'running' ? (signal('Hall3.IT.LoadKW') * 1.06 + signal('Hall3.Cooling.FanKW')) / (asset('CH1').category == 'running' ? 2 : 1) / clamp(6.4 - 0.09 * (signal('Hall3.Site.OutdoorAirC') - 5 [degC]) / 1 [degC], 4, 7.5) + noise(2) : 0",
+      "range": [
+        0,
+        450
+      ]
+    },
+    {
+      "tag": "Hall3.Plant.ChwSupplyC",
+      "asset": "CH1",
+      "name": "Chilled water supply temperature (header)",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "asset('CH1').category == 'running' or asset('CH2').category == 'running' ? 10 + noise(0.1) : clamp(10 + 0.12 [degC/min] * minutesInState('tripped'), 10, 18)",
+      "range": [
+        4,
+        20
+      ]
+    },
+    {
+      "tag": "Hall3.Plant.ChwReturnC",
+      "name": "Chilled water return temperature (header)",
+      "unit": "degC",
+      "type": "number",
+      "sample": "1m",
+      "formula": "signal('Hall3.Plant.ChwSupplyC') + 0.0052 [degC/kW] * signal('Hall3.IT.LoadKW') + noise(0.1)",
+      "range": [
+        4,
+        30
+      ]
+    },
+    {
+      "tag": "Hall3.Site.PUE",
+      "name": "Power usage effectiveness (instantaneous)",
+      "type": "number",
+      "sample": "5m",
+      "formula": "(signal('Hall3.IT.LoadKW') * 1.045 + signal('Hall3.CH1.PowerKW') + signal('Hall3.CH2.PowerKW') + signal('Hall3.Cooling.FanKW') + 38 [kW]) / signal('Hall3.IT.LoadKW')",
+      "range": [
+        1,
+        3
+      ]
+    }
+  ],
+  "stories": [
+    {
+      "id": "crah3_fan",
+      "title": "The CRAH that wears itself out",
+      "pitch": "Every week or two CRAH-3's chilled water valve actuator sticks at 35%. The unit runs its fan near full speed to hold supply air, the fan bearing wears and two days later the fan fails, warming Row C until the repair. The valve trend would have warned the team days earlier.",
+      "audienceLink": "Data center operators see how lining up BMS trends, alarms, incidents and change tickets on one timeline finds the root cause (a stuck valve) behind a fan failure, and how the valve position trend warns days ahead.",
+      "recur": {
+        "every": [
+          "10d",
+          "15d"
+        ],
+        "first": [
+          "1d",
+          "5d"
+        ],
+        "hours": [
+          "08:00",
+          "18:00"
+        ],
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri"
+        ],
+        "spacing": "12h"
+      },
+      "events": [
+        {
+          "id": "valve_stuck",
+          "at": "0h",
+          "kind": "hidden_cause",
+          "target": "CRAH3",
+          "reveals": "CRAH-3's chilled water valve actuator sticks at 35% open: the valve trend goes flat while the other units modulate, the fan speeds up and supply air runs about 2 degC warm."
+        },
+        {
+          "id": "bearing_wear",
+          "at": "+2d",
+          "kind": "degrade",
+          "target": "crah3_fan",
+          "reveals": "Running near full speed, CRAH-3's fan bearing vibration climbs for two days."
+        },
+        {
+          "id": "fan_fails",
+          "at": "+4d",
+          "kind": "fail",
+          "target": "crah3_fan",
+          "parameters": {
+            "repairMinutes": [
+              180,
+              360
+            ]
+          },
+          "reveals": "CRAH-3's fan bearing seizes; Row C's cold aisle warms until the repair."
+        },
+        {
+          "id": "rca_opened",
+          "at": "+4d12h",
+          "kind": "note",
+          "target": "CRAH3",
+          "reveals": "The chief engineer opens an emergency change to replace the valve actuator (a change request keyed by the occurrence)."
+        },
+        {
+          "id": "actuator_replaced",
+          "at": "+5d",
+          "kind": "note",
+          "target": "CRAH3",
+          "reveals": "The actuator is replaced; CRAH-3's valve modulates again."
+        }
+      ]
+    },
+    {
+      "id": "row_c_warm",
+      "title": "The warm row that was not the PDU",
+      "pitch": "Row C runs warm for a day and a half. A PDU A3 firmware change the same morning moved Row C's load to the B side, and it gets the blame. The real cause is CRAH-3's coil fouling: its supply air creeps up until the coil is cleaned.",
+      "audienceLink": "Operators see how a change ticket and a load swing can mislead an investigation, and how the CRAH's own supply air trend points at the real cause.",
+      "recur": {
+        "every": [
+          "6d",
+          "10d"
+        ],
+        "first": [
+          "0h",
+          "4d"
+        ],
+        "hours": [
+          "06:00",
+          "20:00"
+        ]
+      },
+      "events": [
+        {
+          "id": "coil_fouling",
+          "at": "0h",
+          "kind": "hidden_cause",
+          "target": "Hall3.CRAH3.SupplyAirC",
+          "parameters": {
+            "offset": [
+              1.2,
+              1.8
+            ],
+            "rampHours": 6,
+            "hours": 30
+          },
+          "reveals": "CRAH-3's coil fouls: its supply air rises about 1.5 degC over six hours and stays up until the coil is cleaned."
+        },
+        {
+          "id": "pdu_change",
+          "at": "+8h",
+          "kind": "red_herring",
+          "target": "Hall3.PDUA3.LoadKW",
+          "parameters": {
+            "offset": [
+              -140,
+              -100
+            ],
+            "hours": 2
+          },
+          "reveals": "The PDU A3 firmware change moves Row C's load to the B side for two hours (its change ticket is keyed by the occurrence). It is unrelated to cooling."
+        },
+        {
+          "id": "pdu_change_b",
+          "at": "+8h",
+          "kind": "red_herring",
+          "target": "Hall3.PDUB3.LoadKW",
+          "parameters": {
+            "offset": [
+              100,
+              140
+            ],
+            "hours": 2
+          },
+          "reveals": "PDU B3 carries Row C during the change window, as designed."
+        },
+        {
+          "id": "coil_cleaned",
+          "at": "+30h",
+          "kind": "note",
+          "target": "CRAH3",
+          "reveals": "The coil is cleaned and CRAH-3's supply air returns to 18 degC."
+        }
+      ]
+    },
+    {
+      "id": "gen_start",
+      "title": "The generator that would not start in time",
+      "pitch": "Now and then the weekly generator start test fails: the engine takes too long to reach rated voltage. The generator is held as unavailable until its fuel filters are replaced and the retest passes.",
+      "audienceLink": "Facilities teams see a failed test, its hold and its release joined to the generator's run trend, without a spreadsheet.",
+      "recur": {
+        "every": [
+          "12d",
+          "18d"
+        ],
+        "first": [
+          "2d",
+          "10d"
+        ],
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu"
+        ],
+        "spacing": "6h"
+      },
+      "events": [
+        {
+          "id": "slow_start",
+          "at": "0h",
+          "kind": "hold",
+          "target": "GEN1",
+          "parameters": {
+            "parameter": "start_seconds",
+            "value": [
+              11.5,
+              14
+            ]
+          },
+          "reveals": "The next weekly start test takes over 10 seconds to reach rated voltage, fails and opens a generator hold."
+        }
+      ]
+    }
+  ],
+  "kpis": [
+    {
+      "id": "pue_24h",
+      "name": "PUE (24 h average)",
+      "unit": "ratio",
+      "formula": "mean('Hall3.Site.PUE', 24h)",
+      "expect": [
+        1.2,
+        1.8
+      ]
+    },
+    {
+      "id": "it_load_24h",
+      "name": "IT load (24 h average)",
+      "unit": "kW",
+      "formula": "mean('Hall3.IT.LoadKW', 24h)",
+      "expect": [
+        600,
+        1650
+      ]
+    },
+    {
+      "id": "incidents_30d",
+      "name": "Incidents (30 days)",
+      "unit": "incidents",
+      "formula": "rows('incidents', 30d)"
+    },
+    {
+      "id": "changes_7d",
+      "name": "Changes raised (7 days)",
+      "unit": "changes",
+      "formula": "rows('change_requests', 7d)"
+    },
+    {
+      "id": "crah3_availability",
+      "name": "CRAH-3 availability (7 days)",
+      "unit": "%",
+      "formula": "100 * timeIn('CRAH3', 'running', 7d) / 7d"
+    },
+    {
+      "id": "crah_mttr",
+      "name": "CRAH-3 mean time to repair (30 days)",
+      "unit": "min",
+      "formula": "meanRepair('CRAH3', 30d)"
+    }
+  ],
+  "quality": [
+    {
+      "id": "gen_start_test",
+      "name": "Generator weekly start test",
+      "on": "asset.state:GEN1:exercise",
+      "parameters": [
+        {
+          "name": "start_seconds",
+          "unit": "s",
+          "target": 7,
+          "low": 0,
+          "high": 10,
+          "value": "normal(7, 0.6)"
+        },
+        {
+          "name": "frequency_hz",
+          "unit": "Hz",
+          "target": 60,
+          "low": 59.5,
+          "high": 60.5,
+          "value": "normal(60, 0.08)"
+        }
+      ],
+      "onFail": {
+        "holdTable": "generator_holds",
+        "release": "uniform(1d, 3d)",
+        "disposition": "fuel filters replaced; retest passed"
+      }
+    }
+  ]
+}

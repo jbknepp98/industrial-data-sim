@@ -42,16 +42,27 @@ internal enum DesignEventKind
     PlantedFailure,
     /// <summary>A timer period of rules or quality checks elapsed (Target = the period in ticks); it queues the next one.</summary>
     PatternTimer,
-    /// <summary>A story event's time has come (Target = story id, Index = event index).</summary>
+    /// <summary>A story event's time has come (Target = story id, Index = event index, Occurrence = occurrence of a recurring story).</summary>
     StoryEvent,
-    /// <summary>A story failure (Target = story id, Index = event index, Version = attempt; retried while the asset is out of service).</summary>
+    /// <summary>A story failure (Target = story id, Index = event index, Version = attempt, Occurrence; retried while the asset is out of service).</summary>
     StoryFailure,
     /// <summary>A quality hold's release time (Target = hold key).</summary>
     HoldRelease,
+    /// <summary>
+    /// An occurrence of a recurring story starts (Target = story id, Occurrence = its number):
+    /// it queues the occurrence's events and the next occurrence's start, so the queue
+    /// only ever holds the next occurrence of each story.
+    /// </summary>
+    StoryOccurrence,
 }
 
-/// <summary>A pending event as data. Which fields are used depends on <see cref="Kind"/>.</summary>
-internal sealed record DesignEvent(DesignEventKind Kind, string? Asset = null, string? Target = null, int Index = 0, int Version = 0, double Minutes = 0);
+/// <summary>
+/// A pending event as data. Which fields are used depends on <see cref="Kind"/>.
+/// <see cref="Occurrence"/> numbers a recurring story's occurrence (1, 2, ...); it is 0 for a
+/// one-time story and for every other kind, which is also what a snapshot written before
+/// recurring stories existed reads back.
+/// </summary>
+internal sealed record DesignEvent(DesignEventKind Kind, string? Asset = null, string? Target = null, int Index = 0, int Version = 0, double Minutes = 0, int Occurrence = 0);
 
 /// <summary>
 /// Same-instant order of the 3.0 engine: work completions first, then failures (and
@@ -79,7 +90,7 @@ internal static class DesignEventOrder
     {
         DesignEventKind.WorkOrderComplete or DesignEventKind.OperationEnd or DesignEventKind.OperationBoundary => Completion,
         DesignEventKind.FailureDue or DesignEventKind.FailureDetected or DesignEventKind.PlantedFailure
-            or DesignEventKind.StoryEvent or DesignEventKind.StoryFailure => Failure,
+            or DesignEventKind.StoryEvent or DesignEventKind.StoryFailure or DesignEventKind.StoryOccurrence => Failure,
         DesignEventKind.Transition or DesignEventKind.Timer or DesignEventKind.WorkOrderStart
             or DesignEventKind.BufferWatch or DesignEventKind.ChangeoverDone => Transition,
         DesignEventKind.PreventiveDue or DesignEventKind.DemandDue or DesignEventKind.PatternTimer or DesignEventKind.HoldRelease => Plan,

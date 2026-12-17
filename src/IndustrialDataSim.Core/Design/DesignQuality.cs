@@ -9,7 +9,11 @@ namespace IndustrialDataSim.Core.Design;
 /// it opened (if it failed and the check has onFail) and the story event that forced it to fail.
 /// </summary>
 public sealed record DesignQualityResult(string Check, long Sequence, DateTimeOffset Utc, string Lot, string Asset, bool Passed,
-    IReadOnlyDictionary<string, double> Values, string? HoldKey, string? Story);
+    IReadOnlyDictionary<string, double> Values, string? HoldKey, string? Story)
+{
+    /// <summary>The occurrence of the recurring story whose hold forced this result (1, 2, ...); 0 otherwise.</summary>
+    public int StoryOccurrence { get; init; }
+}
 
 // Quality checks.
 //
@@ -91,6 +95,7 @@ internal sealed partial class DesignSimulation
         }
 
         string? forcedBy = null;
+        int forcedOccurrence = 0;
         int armed = pendingHolds.FindIndex(h => h.Fits(fields));
         if (armed >= 0)
         {
@@ -99,11 +104,12 @@ internal sealed partial class DesignSimulation
             var parameter = check.Parameters.FirstOrDefault(p => p.Name == hold.Parameter) ?? check.Parameters[0];
             values[parameter.Name] = hold.Value ?? parameter.High + 0.25 * (parameter.High - parameter.Low);
             forcedBy = hold.Story + "." + hold.Event;
+            forcedOccurrence = hold.Occurrence;
         }
         var failing = check.Parameters.Where(p => values[p.Name] < p.Low || values[p.Name] > p.High).ToList();
         bool passed = failing.Count == 0;
         string? holdKey = !passed && check.OnFail is { } fail ? OpenHold(check, fail, failing[0], values[failing[0].Name], lot, asset, instance) : null;
-        qualityResults.Add(new DesignQualityResult(check.Id, sequence, now, lot, asset, passed, values, holdKey, forcedBy));
+        qualityResults.Add(new DesignQualityResult(check.Id, sequence, now, lot, asset, passed, values, holdKey, forcedBy) { StoryOccurrence = forcedOccurrence });
         Emit("quality.result", check.Id, null, new()
         {
             ["check"] = check.Id, ["lot"] = lot, ["asset"] = asset, ["passed"] = passed,
@@ -183,6 +189,8 @@ internal sealed class PendingHold
 {
     public string Story { get; set; } = "";
     public string Event { get; set; } = "";
+    /// <summary>The occurrence of a recurring story that armed it; 0 for a one-time story (and in snapshots written before recurring stories).</summary>
+    public int Occurrence { get; set; }
     /// <summary>An operation, material or asset id; the next result of an event about it fails.</summary>
     public string Target { get; set; } = "";
     public string? Parameter { get; set; }

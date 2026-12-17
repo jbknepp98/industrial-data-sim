@@ -68,6 +68,9 @@ public sealed record DesignPreviewReport(
     /// <summary>Rows that one event wrote twice (a duplicated rule, or two rules on one key); a design error.</summary>
     public IReadOnlyList<DesignPreviewDuplicate> Duplicates { get; init; } = [];
 
+    /// <summary>The occurrences of recurring stories that start in the run, in time order (empty without recurring stories).</summary>
+    public IReadOnlyList<DesignStoryOccurrence> StoryOccurrences { get; init; } = [];
+
     /// <summary>Each asset's share of the run spent running (not in <see cref="Summary"/>; the areas summarise it there).</summary>
     public IReadOnlyList<DesignPreviewAsset> Assets { get; init; } = [];
 
@@ -97,6 +100,13 @@ public sealed record DesignPreviewReport(
         if (Kpis.Count > 0) text.AppendLine("KPIs:");
         foreach (var kpi in Kpis)
             text.AppendLine($"  {kpi.Name}: {(kpi.Value is { } value ? N(value, "#,##0.##") + " " + kpi.Unit : "no value (" + kpi.Problem + ")")}");
+        if (StoryOccurrences.Count > 0)
+        {
+            text.AppendLine($"Story occurrences: {StoryOccurrences.Count}");
+            foreach (var story in StoryOccurrences.GroupBy(o => o.Story))
+                text.AppendLine($"  {story.Key}: {story.Count()} ({string.Join(", ", story.Select(o => FormattableString.Invariant($"#{o.Number} {o.StartUtc:yyyy-MM-dd HH:mm}{(o.Moved ? "*" : "")}")))})");
+            text.AppendLine("  (* moved by its window or by another story sharing an asset)");
+        }
         text.AppendLine($"Story moments: {Moments.Count}");
         foreach (var moment in Moments)
             text.AppendLine(FormattableString.Invariant($"  {moment.HappenedUtc ?? moment.PlannedUtc:yyyy-MM-dd HH:mm} {moment.Story}.{moment.Event} ({DesignReaders.SnakeCase(moment.Kind.ToString())} on {moment.Target}): {moment.Description}") +
@@ -122,10 +132,14 @@ public static class DesignPreview
         var tables = BuildTables(run, options);
         var tags = signals.Tags.Select(tag => BuildTag(signals, tag, run, options)).ToList();
         var issues = run.Issues.Concat(signals.Issues).ToList();
+        var schedule = DesignStorySchedule.For(design);
+        var occurrences = schedule.HasRecurring ? schedule.Between(run.StartUtc, run.EndUtc) : [];
+        issues.AddRange(schedule.StaleIssues(run.StartUtc, run.EndUtc));
         return new DesignPreviewReport(design.Simulation, design.Site.Name, design.Site.Industry, run.StartUtc, run.EndUtc,
             tables, tags, BuildAreas(run), BuildBuffers(run), BuildKpis(run), run.StoryMoments, issues)
-        { Duplicates = BuildDuplicates(run), Assets = BuildAssets(run) };
+        { Duplicates = BuildDuplicates(run), Assets = BuildAssets(run), StoryOccurrences = occurrences };
     }
+
 
     /// <summary>
     /// Each KPI at the run's end, or why it has no value. Cheap next to <see cref="Build"/>

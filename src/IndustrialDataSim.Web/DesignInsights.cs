@@ -141,6 +141,7 @@ public sealed class DesignInsights(Func<DateTimeOffset> clock)
         DateTimeOffset? capture = windowStart > runStart + CheckpointStep ? windowStart : null;
         var run = DesignEngine.Run(design, end, from, capture);
         if (run.Snapshot is { } snapshot) entry.Checkpoint = snapshot;
+        // The latest moment of each story event: a recurring story's later occurrence replaces the earlier one's.
         foreach (var moment in run.StoryMoments) entry.Moments[(moment.Story, moment.Event)] = moment;
         var insight = DesignInsight.FromRun(run, now, watch.Elapsed);
         var moments = entry.Moments.Values.OrderBy(m => m.PlannedUtc).ThenBy(m => m.Story, StringComparer.Ordinal).ThenBy(m => m.Event, StringComparer.Ordinal).ToList();

@@ -83,12 +83,21 @@ public static partial class DemoGuide
         text.AppendLine(Sentence(story.Pitch)).AppendLine();
         if (story.AudienceLink.Length > 0) text.AppendLine($"**Why it matters to them:** {Sentence(story.AudienceLink)}").AppendLine();
         text.AppendLine("**Walk-through:**").AppendLine();
-        var moments = insight.Moments.Where(m => m.Story == story.Id).ToDictionary(m => m.Event, StringComparer.Ordinal);
+        // A recurring story is told from its latest occurrence that has begun (else its next
+        // one); its events that have not happened yet are still to come. A one-time story has
+        // one moment per event (occurrence 0).
+        var storyMoments = insight.Moments.Where(m => m.Story == story.Id).ToList();
+        int occurrence = storyMoments.Count == 0 ? 0 : storyMoments.Max(m => m.Occurrence);
+        var schedule = DesignStorySchedule.For(design);
+        if (story.Recur is not null && occurrence == 0) occurrence = (schedule.Latest(story.Id, nowUtc) ?? schedule.Occurrence(story.Id, 1)).Number;
+        var origin = story.Recur is null ? design.AnchorUtc : schedule.Occurrence(story.Id, occurrence).StartUtc;
+        var moments = storyMoments.Where(m => m.Occurrence == occurrence).GroupBy(m => m.Event, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
         int step = 1;
         foreach (var storyEvent in story.Events.OrderBy(e => e.At))
         {
             moments.TryGetValue(storyEvent.Id, out var moment);
-            var planned = design.AnchorUtc + storyEvent.At;
+            var planned = origin + storyEvent.At;
             var at = moment?.HappenedUtc ?? planned;
             string target = names.GetValueOrDefault(storyEvent.Target) ?? storyEvent.Target;
             // A failure mode's asset, for "Finishing Mill stops: F3 bearing failure".
@@ -128,7 +137,8 @@ public static partial class DemoGuide
         if (cause.Count > 0)
             text.AppendLine($"**The reveal:** {string.Join(" ", cause.Select(e => Sentence(e.Reveals ?? $"{names.GetValueOrDefault(e.Target) ?? e.Target} changed first, well before the failures")))} " +
                 $"Trend {string.Join(", ", cause.Select(e => $"`{(design.Signals.Any(s => s.Tag == e.Target) ? e.Target : design.Signals.FirstOrDefault(s => s.Asset == PlantBrowser.AssetOfTarget(design, e.Target))?.Tag ?? e.Target)}`"))} " +
-                $"starting {Time(design.AnchorUtc + cause.Min(e => e.At))}, up to now.").AppendLine();
+                // A recurring story's hidden cause ends within its occurrence.
+                $"starting {Time(origin + cause.Min(e => e.At))}{(story.Recur is null ? ", up to now" : "")}.").AppendLine();
     }
 
     // ---------------- Gage kit ----------------

@@ -2037,6 +2037,45 @@ forces the next quality result about its target to fail; `note` only marks the m
 tags and rows to look at (downtime and work order of a failure, the hold row, rows
 rules wrote on the story event) and what it reveals.
 
+**Recurring stories** (design files, Phase 1; `recur` in the format). A recurring
+story's events are relative to the start of each occurrence, and its occurrences
+follow one another at seeded random intervals for as long as the plant runs, so a
+live demo always has recent examples and never needs re-anchoring.
+`DesignStorySchedule` (one per design object, thread-safe) places them as a pure
+function of the design and its start: occurrences across all recurring stories in time
+order (ties by declaration order); occurrence 1 `first` after the plant start,
+occurrence n+1 `every` after occurrence n's actual start, each with its own random
+stream (seed, `story:<id>:<n>`) that draws the interval in whole minutes and then every
+range parameter of its events; then moved to the next local minute inside `hours` /
+`days` (site time zone, stepping through UTC minutes so daylight saving changes need no
+special case), then past any occurrence of another story sharing an asset (targets,
+failures' assets, operations' assets, tags' assets; one-time stories count as the
+stretch from their first event to their last event's end) until `spacing` clears. A
+moved candidate is placed only once it is again the earliest, so each occurrence is
+checked against all earlier ones. The schedule is cached and extended on demand
+(`Between`, `Latest`, `Occurrence`), so tags stay pure functions of time without an
+endless list.
+
+The engine queues only each recurring story's next occurrence (`StoryOccurrence`
+event); when it starts, its events (`StoryEvent` with `Occurrence`) and the following
+occurrence are queued. Degrade ramps, tag effects (`RecurringStoryEffect`) and
+`story("id").active`/`.progress` of a recurring story are looked up by time from the
+schedule: an occurrence's span (latest event plus a degrade's, effect's or repair's
+length) is shorter than `every`'s lower bound, so only the latest occurrence can be
+acting. The story event carries `event.occurrence` (1, 2, ...; 1 in a one-time story)
+so rule rows can be keyed per occurrence; failure records (`StoryOccurrence`),
+quality results (`StoryOccurrence`), armed holds and moments (`Occurrence`) record the
+occurrence (0 for a one-time story). One-time stories behave exactly as before.
+
+The preview lists the occurrences in its window (`StoryOccurrences`; the summary marks
+moved ones) and reports `design.story.recur_stale` (`DesignStorySchedule.StaleIssues`)
+when a story went longer without an occurrence than its limit: `every`'s upper bound
+plus its span, its window's longest closed stretch (plus an hour for daylight saving)
+and one occurrence of a story sharing an asset (span plus spacing). That only happens
+when windows and spacing keep crowding a story out. The fixture
+`examples/designs/recurring-stories-demo.json` (the data hall with three recurring
+stories; `DesignRecurringStoryTests`) stays within its limits over 180 days.
+
 ### Preview
 
 `DesignPreview.Build(run, options?)` returns a `DesignPreviewReport`: every table's row,
@@ -2044,7 +2083,8 @@ insert and update counts with example rows; every tag's range check (each sample
 most once a minute by default), raw minimum, maximum and mean and its values on an hourly
 grid; utilization and planned and unplanned downtime per area; buffer extremes; KPI
 values at the run's end (`rows`, `timeIn`, `produced`, `consumed`, `meanRepair`,
-`mean`, `integral` over the run); the story moments; and every run-time issue.
+`mean`, `integral` over the run); the story moments, the occurrences of recurring
+stories (`StoryOccurrences`) and every run-time issue (with `design.story.recur_stale`).
 It also lists duplicate rows (`Duplicates`, from the rule writes): an event that wrote
 the same key of a table twice (`same_key`), or two rules that inserted rows identical
 apart from the key for one event (`same_row`, columns holding the row's own key left
@@ -2054,7 +2094,7 @@ designs it reports no tag out of range, no issue and no duplicate (`DesignFixtur
 
 ### Snapshots
 
-`DesignSnapshot` (`DesignEngine.EngineVersion` 3, separate from 2.0's; older versions
+`DesignSnapshot` (`DesignEngine.EngineVersion` 4, which still resumes version 3; separate from 2.0's; older versions
 are refused) holds the
 pending events with their ordering keys, every failure stream's position, the
 counters (change sequence, event order, failures, engine and formula ids), the
@@ -2075,13 +2115,18 @@ and, for older rows, the columns formulas can read (`row.*` of the table's updat
 `lookup()`/`latest()` columns; since version 4) of tables that update rules change or
 formulas `lookup()`, every key of other tables insert rules write (a duplicate must
 still be found), and only recent rows of the rest. Pending story events, story failure retries, timers and hold releases are
-events. Resuming from a snapshot taken at any instant gives exactly the changes,
+events. Recurring stories (still version 4): queued story events, story failures and
+armed holds carry their occurrence number (absent, so 0, in older snapshots, which
+never have recurring stories; `DesignRecurringStoryTests` resumes such a snapshot as
+version 3 and 4), each recurring story's next occurrence is a queued
+`StoryOccurrence` event, and the occurrences themselves are not stored: they follow
+from the design, whose key includes `recur`. Resuming from a snapshot taken at any instant gives exactly the changes,
 segments, failures, warnings, occurrences, buffer segments, operation records, lots,
 orders, demand records, totals, rule writes, quality results, story moments and tag
 values of a straight run after it (tested at random instants, including mid-outage,
 for all three proving designs). A snapshot of another engine version or another design
 (different seed, start, assets, failure modes, people, plans, buffers, operations,
-demand, rules, checks, tags or stories) is refused with `DesignSnapshotException`; the
+demand, rules, checks, tags, stories or their recurrence) is refused with `DesignSnapshotException`; the
 caller replays from the start. A 30-day steel snapshot is about 3.2 MB of JSON (most of
 it buffer segments, recent lots and genealogy, and every key of the rule-written tables;
 see "Snapshot size" below); data center about 0.15 MB, biologics 0.06 MB.

@@ -19,6 +19,11 @@ public sealed record DesignFailureRecord(long Number, string Failure, string Ass
 {
     /// <summary>The story event ("story.event") that caused this failure, or null for a natural or caller-planted one.</summary>
     public string? Story { get; init; }
+    /// <summary>
+    /// The occurrence of a recurring story that caused this failure (1, 2, ...); 0 for a
+    /// one-time story's failure (and in snapshots written before recurring stories).
+    /// </summary>
+    public int StoryOccurrence { get; init; }
 }
 
 /// <summary>
@@ -430,8 +435,9 @@ internal sealed partial class DesignSimulation : IFormulaContext
             case DesignEventKind.DemandDue: DemandDue(demands[e.Target!]); break;
             case DesignEventKind.PlantedFailure: PlantedFailure(assets[e.Asset!], failureModes[e.Target!], e.Minutes); break;
             case DesignEventKind.PatternTimer: TimerDue(e.Target!); break;
-            case DesignEventKind.StoryEvent: StoryEventDue(e.Target!, e.Index); break;
-            case DesignEventKind.StoryFailure: StoryFailure(e.Target!, e.Index, e.Version); break;
+            case DesignEventKind.StoryEvent: StoryEventDue(e.Target!, e.Index, e.Occurrence); break;
+            case DesignEventKind.StoryFailure: StoryFailure(e.Target!, e.Index, e.Version, e.Occurrence); break;
+            case DesignEventKind.StoryOccurrence: StoryOccurrenceDue(e.Target!, e.Occurrence); break;
             case DesignEventKind.HoldRelease: ReleaseHold(e.Target!); break;
             default: throw new InvalidOperationException("Unknown design engine event.");
         }

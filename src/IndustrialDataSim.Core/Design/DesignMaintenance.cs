@@ -47,7 +47,7 @@ internal sealed partial class DesignSimulation
     }
 
     /// <summary>The asset fails: downtime row, down state, detection queued; a natural failure redraws the mode's clock.</summary>
-    private void StartFailure(AssetRuntime asset, FailureRuntime failure, bool planted, double repairMinutes, string? story = null)
+    private void StartFailure(AssetRuntime asset, FailureRuntime failure, bool planted, double repairMinutes, string? story = null, int storyOccurrence = 0)
     {
         failure.Active = true;
         failure.Occurrences++;
@@ -58,7 +58,7 @@ internal sealed partial class DesignSimulation
         long number = ++failureCount;
         // A story failure is planted like a caller's (the mode's clock is kept) but marked with its story event instead.
         failures.Add(new DesignFailureRecord(number, failure.Definition.Id, asset.Definition.Id, planted ? 0 : failure.Drawn, now, null, null, downtime, null,
-            failure.LeadHours, planted && story is null) { Story = story });
+            failure.LeadHours, planted && story is null) { Story = story, StoryOccurrence = storyOccurrence });
         FailureSpanStarted(asset, failure.Definition.Id);
         if (planted && repairMinutes > 0) plantedRepairs[number] = repairMinutes;
         Record("downtime_events", downtime, "insert", new()

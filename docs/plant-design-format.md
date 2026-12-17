@@ -78,7 +78,7 @@ hall, no products) and [biologics-suite.json](../examples/designs/biologics-suit
 | `rules` | *optional*, 0–200, see Rules. | |
 | `signals` | 1–600, see Signals. | |
 | `quality` | *optional*, 0–30, see Quality. | |
-| `stories` | 1–5, see Stories. | |
+| `stories` | 1–5 (1–12 when any story recurs), see Stories. | |
 | `kpis` | *optional*, 0–20 `{ id, name, unit, formula, expect? }`. `expect` *optional*: `[low, high]`, the plausible band in the KPI's unit (two finite numbers, low below high). The engine ignores it; the AI design pipeline reports a preview value outside it before the realism review (PUE `[1.2, 1.8]`; an IT load at 40–110 % of the hall's stated capacity). | `design.kpi.invalid_expect` |
 
 ## Assets
@@ -419,12 +419,18 @@ such as a ladle furnace).
 
 ## Stories
 
-1–5 `{ id, title, pitch, audienceLink, events }`; `audienceLink` says why this audience
-cares. `events`: 1–12 `{ id, at, kind, target, parameters?, reveals? }`.
+1–5 `{ id, title, pitch, audienceLink, events, recur? }` (1–12 when any story has
+`recur`); `audienceLink` says why this audience cares. `events`: 1–12
+`{ id, at, kind, target, parameters?, reveals? }`. A story is **one-time** (its events
+happen once, at times relative to the anchor) or **recurring** (with `recur`: its events
+happen again in every occurrence, at times relative to the occurrence's start; see
+[Recurring stories](#recurring-stories)).
 
-- `at`: signed duration relative to the anchor (`design.story.invalid_time`), from
-  minus the backfill through `+72h` (the look-ahead window,
-  `design.story.event_outside_window`).
+- `at`: in a one-time story a signed duration relative to the anchor
+  (`design.story.invalid_time`), from minus the backfill through `+72h` (the look-ahead
+  window, `design.story.event_outside_window`). In a recurring story a duration from
+  the occurrence's start, `0h` or later (`"0h"`, `"6h"`, `"+1d12h"`;
+  `design.story.recur_negative_time` for a negative one).
 - `kind`: `degrade`, `fail`, `shift`, `hold`, `red_herring`, `hidden_cause`, `note`
   (`design.story.invalid_kind`).
 - `target`: an asset id, signal tag, failure id, operation id or material id
@@ -432,31 +438,104 @@ cares. `events`: 1–12 `{ id, at, kind, target, parameters?, reveals? }`.
   below).
 - `parameters` *optional*: up to 12 entries of numbers, booleans or text up to 200
   (`design.story.invalid_parameter`), each one of the kind's own
-  (`design.story.unknown_parameter` lists them).
+  (`design.story.unknown_parameter` lists them). In a recurring story a number may be a
+  range `[low, high]` (two finite numbers, low not above high), drawn once per
+  occurrence (`design.story.invalid_range` for a malformed range, or a range in a
+  one-time story).
 
 | Kind | Target | Parameters | What the engine does |
 |---|---|---|---|
 | `fail` | a failure id, or an asset (its first failure mode) | `repairMinutes` | The mode fails at the time (if the asset is already failed or under preventive work, every 10 minutes after for up to 12 hours). The repair takes `repairMinutes` when given, else the mode's mttr. The mode's own clock is left as it is. |
 | `degrade` | as `fail` | `hours` (default 24) | The failure's warning (`failure.warning`, so its symptoms) ramps from 0 at the time to 1 at the story's next `fail` of the same failure, else `hours` later, where the engine fails it. |
 | `shift` | a tag; or any target as a marker | `offset` (required on a tag, in its unit), `rampHours`, `hours` | Adds `offset`, reached over `rampHours`, for `hours` (default to the end). |
-| `hidden_cause` | as `shift` | `offset` (required on a tag), `rampHours` or `rampDays` | Adds `offset`, reached over the ramp, from then on. |
+| `hidden_cause` | as `shift` | `offset` (required on a tag), `rampHours` or `rampDays`, `hours` | Adds `offset`, reached over the ramp, from then on (for `hours` when given). |
 | `red_herring` | as `shift` | `amplitude` or `offset` (one required on a tag), `periodMinutes` (default 30), `hours` (default 6) | Adds `offset` and a swing of `amplitude` with that period for `hours`, easing in and out over a tenth of it. |
 | `hold` | an operation, material or asset | `parameter` (text, default the check's first), `value` (default a quarter of the limit span above `high`) | The next quality result of a check triggered by an event about the target gets that value, fails and opens its hold. |
 | `note` | anything | none | Nothing but the moment. |
 
 Every story event, whatever its kind, emits `story:<story>.<event>` for rules, so a
 marker becomes rows (a change ticket on a PDU, a new medium lot from another supplier,
-an alarm). Formulas read a story with `story("id").active` (from its first event
-through its last) and `.progress` (0 to 1 across them). A hidden cause that should
+an alarm). Its fields are `event.story`, `event.event` and `event.occurrence` (1, 2,
+... for the occurrences of a recurring story; 1 in a one-time story): key rows written
+on a recurring story's event by it, for example `format('CHG-PDU-{0:000}',
+event.occurrence)`, or with `id("CHG")`, never by a fixed text (the second occurrence
+would be `design.rule.duplicate_key`). Formulas read a story with `story("id").active`
+(from its first event through its last, in the occurrence in progress for a recurring
+story) and `.progress` (0 to 1 across them). A hidden cause that should
 follow the data rather than the clock is best written through rows: the biologics
 titer reads its batch's medium lot (`lookup('material_lots', lookup('batch_records',
 op.lot, 'media_lot', ''), 'supplier', '')`), so only batches made with the alternate
 supplier's lot are low.
 
 Each event that fires is a **moment** (`DesignRun.StoryMoments`): planted and actual
-time, the tags and rows to look at (a failure's downtime and work order, a hold's row,
-rows rules wrote on the story event) and what it reveals (`reveals`, else a generated
-sentence). The preview and the demo guide list them.
+time, the occurrence (`Occurrence`, 0 for a one-time story), the tags and rows to look
+at (a failure's downtime and work order, a hold's row, rows rules wrote on the story
+event) and what it reveals (`reveals`, else a generated sentence). The preview and the
+demo guide list them (the guide tells a recurring story from its latest occurrence).
+
+### Recurring stories
+
+A demo plant that runs for weeks needs its stories to keep happening. A story with
+`recur` is a **catalog entry**: its events repeat in every occurrence, and occurrences
+follow one another at seeded random times for as long as the plant runs, so the last
+week or two always holds an example and nobody re-anchors the plant.
+
+```json
+"recur": {
+  "every": ["5d", "9d"],
+  "first": ["6h", "3d"],
+  "hours": ["06:00", "18:00"],
+  "days": ["mon", "tue", "wed", "thu", "fri"],
+  "spacing": "12h"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `every` | Time between the starts of consecutive occurrences: one duration (`"7d"`) or a range `["5d", "9d"]` drawn per occurrence, from `1h` through `365d`. Its lower bound must be longer than the story's span (below). |
+| `first` | *optional*: when the first occurrence starts after the plant start (anchor minus backfill), a duration or range from `0h` through `365d`; default `["0h", <every's upper bound>]`, so backfilled history has occurrences too. |
+| `hours` | *optional*: `["HH:MM", "HH:MM"]`, the local times (site `timeZone`) an occurrence may start between; `["22:00", "06:00"]` spans midnight. |
+| `days` | *optional*: 1–7 different local weekdays (`sun` … `sat`) an occurrence may start on (the start's local day counts). |
+| `spacing` | *optional*: quiet gap kept between this story's occurrences and those of any other story that shares an asset, `0h` through `30d`; default `12h`. |
+
+All `recur` problems are `design.story.recur_invalid` at the field, with how to write it.
+
+**Span.** One occurrence lasts from its start to its latest event's `at` plus that
+event's length (a range counts its upper end): a `degrade` lasts `hours` (default 24)
+unless a later `fail` of the same failure ends it; a `fail` lasts its `repairMinutes`
+when given; a `shift`, `hidden_cause` or `red_herring` on a tag lasts its `hours` (a red
+herring 6 by default); anything else is an instant. The span must be shorter than
+`every`'s lower bound (`design.story.recur_span_too_long`, at `recur.every`), so an
+occurrence always ends before the next begins. For the same reason a `shift` or
+`hidden_cause` on a tag in a recurring story needs `hours` (`design.story.recur_needs_end`).
+
+**How occurrences are placed** (the same design, seed and anchor always give the same
+occurrences). Each occurrence has its own random stream, from the seed, the story id
+and the occurrence number: first its interval (`first` for occurrence 1, `every` after
+the previous occurrence's actual start; whole minutes), then each range parameter of its
+events, in event order and parameter name order. Changing one story never changes
+another's draws. A start outside `hours`/`days` moves to the next local minute inside
+(daylight saving changes are handled: a skipped local time never matches). A start that
+would come within `spacing` (the larger of the two stories') of an occurrence of another
+story sharing an asset (a targeted asset, a failure's, an operation's or a tag's asset;
+one-time stories count as the stretch from their first event to their last event's end)
+moves to after that occurrence's end plus the spacing; window and spacing repeat until
+the start stays put. Occurrences of stories that share an asset therefore never overlap.
+
+**Staleness.** The preview lists the occurrences in its window and reports
+`design.story.recur_stale` (a run-time issue at `$.stories[i].recur`) when a story went
+longer without a new occurrence than its limit: `every`'s upper bound plus its span,
+its window's longest closed stretch (plus an hour) and one occurrence of a story sharing
+an asset (that story's span plus the spacing). It means windows and stories sharing an
+asset keep crowding the story out: widen `hours`/`days`, shorten `spacing`, or give the
+stories that share the asset shorter or different `every` ranges.
+
+`examples/designs/recurring-stories-demo.json` is a copy of the data hall (below) whose
+three stories recur: CRAH-3's stuck valve, wearing bearing and fan failure (degrade then
+fail, repair `[180, 360]` minutes, weekdays 08:00–18:00), a warm Row C blamed on a PDU
+change (a red herring and a coil-fouling hidden cause on the CRAH-3 supply air that ends
+after 30 hours; its change ticket is keyed `CHG-PDU-<occurrence>`), and a failed
+generator start test that opens a hold. The first two share CRAH-3 and keep 12 hours apart.
 
 ## Preview
 
@@ -857,11 +936,13 @@ unknown_column); `design.event.*` (invalid_pattern, unknown_target); `design.sig
 (invalid_tag, duplicate_tag, unknown_asset, invalid_unit, invalid_type, invalid_sample,
 invalid_noise, invalid_range); `design.quality.*` (invalid_limits, unknown_table,
 hold_table_columns); `design.story.*` (invalid_time, event_outside_window, invalid_kind,
-unknown_target, invalid_target, invalid_parameter, unknown_parameter); `design.kpi.invalid_expect`; `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
+unknown_target, invalid_target, invalid_parameter, unknown_parameter, recur_invalid,
+recur_negative_time, recur_span_too_long, recur_needs_end, invalid_range); `design.kpi.invalid_expect`; `design.formula.*` (required, invalid, too_long, and from compiling: syntax,
 unknown_reference, type, unit, cycle, budget; pending_reference only in partial validation, where it is deferred; runtime at run time). Run-time engine
 issues (in `DesignRun.Issues`, never thrown): `design.formula.runtime`,
 `design.engine.planted_failure_skipped` (also a story failure whose asset stayed out of
-service for 12 hours), `design.engine.resume_loop`, `design.engine.event_loop` (quality
+service for 12 hours), `design.story.recur_stale` (preview only: a recurring story went
+longer than its limit without an occurrence), `design.engine.resume_loop`, `design.engine.event_loop` (quality
 checks triggering each other endlessly at one instant), `design.rule.duplicate_key`,
 `design.rule.missing_row`, `design.rule.empty_key`.
 

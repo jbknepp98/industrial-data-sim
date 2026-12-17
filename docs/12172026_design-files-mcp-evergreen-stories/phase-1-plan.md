@@ -104,12 +104,12 @@ Phase 4.
 
 <success-criteria>
 <automated-verification>
-- [ ] Build and full suite on the Mini; `--filter "FullyQualifiedName~Design"` passes
-- [ ] 2.0 golden hashes unchanged
+- [x] Build and full suite on the Mini; `--filter "FullyQualifiedName~Design"` passes
+- [x] 2.0 golden hashes unchanged
 </automated-verification>
 <end-to-end-verification>
-- [ ] Print the fixture's 30-day preview: occurrences listed, no out-of-range tags, no rule errors
-- [ ] Spot-check 3 occurrences of each story: tags move and return, rows keyed per occurrence
+- [x] Print the fixture's 30-day preview: occurrences listed, no out-of-range tags, no rule errors
+- [x] Spot-check 3 occurrences of each story: tags move and return, rows keyed per occurrence
 </end-to-end-verification>
 </success-criteria>
 
@@ -118,3 +118,58 @@ Commit ("Design files 1: recurring stories"), push to the Mini, then Phase 2.
 </post-verification>
 
 </plan>
+
+<implementation-note date="2026-12-17">
+One commit, "Design files 1: recurring stories". Full suite on the Mini: 1715 passing (1700 before;
+15 new in `DesignRecurringStoryTests`), the 2.0 golden guard (`PlantGoldenOutputTests`) unchanged,
+every existing story, snapshot and fixture test unchanged. Postgres-gated tests were not run (no
+`FLOWSIM_TEST_PG`); nothing live was started.
+
+Built: `DesignModel.cs` (`DesignStoryRecur`, `DesignDurationRange`, `DesignNumberRange`,
+`DesignStory.Recur`); `DesignLoader.Records.cs` (`recur`, occurrence-relative `at`, ranges, 12
+stories when any recurs, the five new codes); `DesignStorySchedule.cs` (new: placement, cached and
+extended on demand, `Between`/`Latest`/`Occurrence`, `SpanOf`, `StaleLimit`, `StaleIssues`);
+`DesignStories.cs`, `DesignEvents.cs` (`StoryOccurrence` kind, `DesignEvent.Occurrence`),
+`DesignEngine.cs`, `DesignMaintenance.cs`, `DesignQuality.cs`, `DesignSignals.cs`
+(`RecurringStoryEffect`), `DesignSnapshot.cs` (design key includes `recur`), `DesignPreview.cs`
+(`StoryOccurrences`, `design.story.recur_stale`); `FormulaBinder.References.cs` (`event.occurrence`);
+Web: the demo guide, plan view and browser tell a recurring story from its latest occurrence (the
+guide's `ToDictionary` by event id would have thrown on a second occurrence). Fixture
+`examples/designs/recurring-stories-demo.json` (data hall copy, `EvergreenHall3`): `crah3_fan`
+(degrade then fail, weekdays 08:00-18:00), `row_c_warm` (red herring plus a hidden cause that ends,
+change ticket keyed `CHG-PDU-<occurrence>`), `gen_start` (hold; an added check `gen_start_test` and
+table `generator_holds`); the first two share CRAH-3.
+
+Deviations and decisions:
+- **Stale limit.** "`every` max + span" is exceeded legitimately whenever a window or spacing moves
+  an occurrence (the fixture's crah3_fan: 16.6 days without one against 20 days every max + span, but
+  12 of 13 occurrences are moved by its weekday window). The limit is therefore `every` max + span +
+  the window's longest closed stretch (+1 h for daylight saving) + one conflicting occurrence (its span
+  + spacing). The 180-day test checks every hour against it and that drawn intervals stay within
+  `every`, and actual intervals too unless moved. Before a story's first occurrence the gap counts from
+  `first` max − `every` max, so a story crowded out from the start is reported.
+- **No engine version bump.** The stored shape only gained optional fields (`Occurrence` on queued
+  events and armed holds, `StoryOccurrence` on open failure records); occurrences are recomputed from
+  the design. Versions 3 and 4 still resume; a test strips those fields from a data-hall snapshot and
+  resumes it as version 3 and 4 exactly. The design key appends `recur` only for recurring stories, so
+  existing keys are unchanged.
+- **Numbering.** `event.occurrence` is 1, 2, ... (1 in a one-time story, so a rule can use it
+  regardless); records and moments carry 0 for a one-time story (and old snapshots read 0).
+- **Span** also counts a `fail`'s `repairMinutes` (upper end), so stories sharing an asset keep apart
+  until the repair; a one-time story's `shift`/`hidden_cause` without `hours` counts as an instant when
+  it is used for spacing.
+- **`every`/`first`** accept one duration or a range; `first` and `spacing` accept zero (`"0h"`).
+  `at` in a recurring story accepts `"6h"` and `"+6h"`. Interval draws are whole minutes.
+- **Spacing also applies to one-time stories** sharing an asset (as fixed stretches), not only to
+  other recurring stories.
+- **Stale finding** is a run-time issue in the preview's `Issues` (path `$.stories[i].recur`), from
+  `DesignStorySchedule.StaleIssues`, which Phase 2 can call for any window without a run.
+
+30-day preview of the fixture (anchor 2026-11-23 12:00 UTC): 8 occurrences (row_c_warm 4, crah3_fan
+2, gen_start 2; 5 moved), 28 moments, 0 of 62 tags out of range, no duplicates, issues none. Over 180
+days: crah3_fan 13 occurrences, row_c_warm 20, gen_start 12; no `recur_stale`.
+
+Open: the page's own stories panel (app.js) shows a recurring story's events at its latest occurrence
+but does not yet say it recurs (`recurs` is in the JSON); listing past and upcoming moments is Phase 2.
+`docs/kb` (owner's machine, not in this copy) and the release notes are Phase 4.
+</implementation-note>
