@@ -44,14 +44,24 @@ owner's machine in `docs/kb/`, which git ignores: never commit or push them. Fol
 rules in `docs/kb/README.md` there, and update an article when the behavior it describes
 changes.
 
-Running deployment: Postgres container `flow-data-sim-pg` (database `flow_data_sim`);
-plant container `bluebirdbev-plant` (image `flow-data-simulator:2.0.0-dev`, a local
-build, not a release) writing tags to the `Test` Dataset; and the web container
-`flow-data-simulator-web` on 127.0.0.1:8480 from the compose snippet (image
-`flow-data-simulator-web:2.0.0-rc.3`, the CI-built candidate), hosting the page-built
-plant Gallo, which is real: never remove or rebuild it. During 3.0.0-rc.1 acceptance a test
-container on 127.0.0.1:8481 (a local `3.0.0-rc.1-dev-*` image) hosts the PlanTest plants
-the owner scores; 8480 and the Mini move to rc.1 only on the owner's approval. The page lists only plants it
-built, so BluebirdBev is not shown and never touched. Live checks use simulation names starting with
-`PlanTest`. A simulation only touches tables with its own prefix; never touch another
+Where work happens (since December 16, 2026): **development and live testing run on the Mac
+Mini** (`ssh mac-mini`). Repository `~/dev/plantsim` (all branches and tags, origin is GitHub),
+.NET SDK `~/.dotnet/dotnet` (10.0.401), Docker `~/.docker/bin/docker`. Test with
+`~/.dotnet/dotnet test tests/IndustrialDataSim.Tests -c Release`. Build the web image there with
+`docker build -f deployment/web/Dockerfile`; Docker Hub pulls over SSH fail on the keychain, so take
+public base images from `public.ecr.aws/docker/library/...` and tag them. The MacBook worktrees
+(`wt-timebase-look` and the others in iCloud Documents) are frozen copies: iCloud offloads their
+git files, which stalls git.
+
+Mini deployment: compose project `~/plant-simulator` (`plant-simulator-web` on 0.0.0.0:8480,
+`plant-simulator-pg` on 127.0.0.1:5435 with alias `flow-data-sim-pg`), writing to the Mini's
+Timebase stack, hosting the plant SteelWorks. rc.1 live tests run there as a test container
+on 8481 against `plant-simulator-pg` with PlanTest names, only after the owner confirms the run.
+
+MacBook deployment (left in place, not migrated, never exported): Postgres `flow-data-sim-pg`,
+`bluebirdbev-plant` (writing to the `Test` Dataset), `flow-data-simulator-web` on 127.0.0.1:8480
+(rc.3) hosting the page-built plant Gallo, which is real: never remove or rebuild it, and the old
+rc.1 test container on 8481 with PlanTestDC and PlanTestBio. The page lists only plants it
+built, so BluebirdBev is not shown and never touched. Live checks use simulation names starting
+with `PlanTest`. A simulation only touches tables with its own prefix; never touch another
 simulation's tables. Do not change Pulse settings without asking.

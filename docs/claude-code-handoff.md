@@ -11,6 +11,16 @@ candidate) is where current work happens; this first part is about it. The
 This document transfers engineering context, not credentials. Never copy secrets
 from chat transcripts, env files or logs into code, prompts, logs or documents.
 
+## Moved to the Mac Mini (December 16, 2026)
+
+Development moved to the Mac Mini: repository `~/dev/plantsim`, .NET SDK `~/.dotnet`, full
+suite 1700 passing there, and the rc.1 web image builds there
+(`flow-data-simulator-web:3.0.0-rc.1-dev-a30c13c`). Future live tests run on the Mini against
+its own Timebase stack and the `~/plant-simulator` Postgres, so the PlanTest plants of the
+MacBook run (still on the MacBook's 8481, not migrated) need to be designed again on the Mini
+for the owner's scoring. Gallo and BluebirdBev stay on the MacBook and were not exported.
+See `CLAUDE.md` for paths and the Docker Hub keychain workaround.
+
 ## 3.0 status (November 23, 2026)
 
 - **Prepared, not pushed or tagged:** 3.0.0-rc.1 on branch `feature/v3-any-plant`
