@@ -3,7 +3,8 @@
     The interview web container (phase 7): an ASP.NET Core minimal API that
     serves the interview page, approves previews and runs approved plants in
     process (PlantHostingService). Configuration is environment variables only,
-    like the CLI. No NuGet packages beyond the shared framework.
+    like the CLI. One NuGet package beyond the shared framework: the official MCP C# SDK
+    for the /mcp endpoint (PlantSimMcp.cs; Apache-2.0, recorded in third-party/NOTICES.md).
   -->
   <PropertyGroup>
     <AssemblyName>flow-data-simulator-web</AssemblyName>
@@ -16,7 +17,16 @@
     <ProjectReference Include="../IndustrialDataSim.Interview/IndustrialDataSim.Interview.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Stable release, published 2026-11-07 (more than two weeks before it was adopted). -->
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="IndustrialDataSim.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- What the MCP tools get_design_format and get_example serve, embedded so the container needs no docs folder. -->
+    <EmbeddedResource Include="../../docs/plant-design-format.md" LogicalName="mcp/plant-design-format.md" />
+    <EmbeddedResource Include="../../examples/designs/*.json" LogicalName="mcp/examples/%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <!-- The page and the shared preview renderer are served from the output folder (WebApp sets the web root there). -->

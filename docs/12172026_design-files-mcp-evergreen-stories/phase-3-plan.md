@@ -53,7 +53,7 @@ installed copy in `~/.claude/skills` in sync).
 
 <success-criteria>
 <automated-verification>
-- [ ] Build and full suite on the Mini
+- [x] Build and full suite on the Mini
 </automated-verification>
 <end-to-end-verification>
 - [ ] On the Mini test container (port 8481, after the owner confirms the run): connect a Claude
@@ -67,3 +67,72 @@ Commit ("Design files 3: MCP server"), push to the Mini, then Phase 4.
 </post-verification>
 
 </plan>
+
+<implementation-note date="2026-12-17">
+Two commits. First "Design engine: signal() reads a tag's first sample before it has one" (the
+anchor bug Phase 2 found), then "Design files 3: MCP server". Full suite on the Mini: 1740 passing
+without a database (1723 before: 10 new in `DesignAnchorTests`, 7 in `PlantSimMcpTests`), and
+1740 passing with `FLOWSIM_TEST_PG` (PlantSim's own Postgres, 127.0.0.1:5435), which also ran
+Phase 2's hosted round trip for the first time. Nothing on the Mini was started or changed;
+the end-to-end item (test container on 8481) is not done: it needs the owner's go-ahead.
+
+**Engine fix.** Root cause: a plant starts at anchor − backfill, which is rarely on every tag's
+grid. A tag's first sample is the first multiple of its period at or after the start, and
+`signal()` in a tag formula reads the other tag's last sample at or before the instant, so a
+1-minute tag reading a 5-minute tag (`Hall3.CH1.PowerKW` reading `Hall3.Site.OutdoorAirC`) failed
+with "has no sample yet" for up to four minutes after any start not on a 5-minute boundary. The
+engine was wrong, not the design: a design cannot know its anchor. `SignalEngine.ReadAtOrBefore`
+now reads the other tag's first sample until that tag has one (at most one period ahead, still a
+pure function of its instant). Rules and checks keep reading strictly earlier samples. It also
+affected `datacenter-hall.json`; steel and biologics were clean. `DesignAnchorTests` previews all
+four examples at odd anchors (and one at midnight) with no run-time issues and no blocking
+finding; the Phase 2 preview test now runs at an odd "now" (still a fixed clock, so the test does
+not depend on the day it runs). Outputs at aligned anchors are unchanged (every fixture, snapshot
+and golden test passes as before).
+
+**Built.** `Web/PlantSimMcp.cs` (16 tools, instructions, error mapping), wired in `WebApp.cs`
+(`AddMcpServer` + `WithHttpTransport(Stateless)` + `MapMcp("/mcp")`). SDK
+`ModelContextProtocol.AspNetCore` **2.4.0** (published 2026-11-07; 2.4.1 of 2026-12-04 was under
+two weeks old), Apache-2.0, with `ModelContextProtocol`/`.Core` 2.4.0 and
+`Microsoft.Extensions.AI.Abstractions` 10.11.0 (MIT) as new transitive packages:
+`third-party/NOTICES.md` (new) and `third-party/MIT.txt`. `DesignFileService.Start`/`Stop`/
+`Describe(name)` (the page's stop/start steps for the MCP tools); `PlantBrowser.Rows` takes a
+page size and `Trend` a point limit, `TrendThinning.Thin` a maximum (defaults unchanged). The
+format reference and the example designs are embedded in the web assembly (the Dockerfile
+already copied both into the build stage). Docs: `docs/plantsim-mcp.md` (new),
+`deployment/web/README.md`, `docs/plant-simulation.md` (MCP section; `signal()` first-sample rule),
+`docs/plant-design-format.md` (`signal()`), `skills/flow-data-simulator/SKILL.md` rewritten for
+the design-file + MCP workflow (the installed copy in `~/.claude/skills` is synced by the owner).
+
+Deviations and decisions:
+- **Request guard.** `Refusal` now checks Origin on every method for `/mcp` (GET too); other
+  routes as before. `/mcp` takes 2 MiB + 64 KiB (`WebApp.MaxMcpRequestBytes`: the design plus
+  the JSON-RPC call), refused with 413 `mcp.request_too_large` on Content-Length before the body
+  is read; the design itself is still limited to 2 MiB by the service.
+- **Stateless transport** (no sessions; the tools never call back into the client). It is the
+  SDK's default for the current protocol revision, set explicitly.
+- **Errors.** Every tool returns a tool error with `{"error": {"code", "message"}, "errors"?}`
+  (`DesignFileRefusal`, `BrowseRefusal`, `RuntimeFailure` keep their code). New MCP-layer codes:
+  `mcp.unknown_section`, `mcp.unknown_example`, `mcp.name_or_design`, `mcp.invalid_format`,
+  `mcp.invalid_limit`, `mcp.invalid_hours`, `mcp.tool_failed` (logged with tool and error type
+  only), `mcp.request_too_large`; and `browse.bad_page_size`. Four service messages that named only
+  HTTP routes now name the MCP tool as well (`plant_exists`, `rebuild_failed`, `plant_not_found`,
+  `remove.confirm_required`); codes unchanged.
+- **remove_plant** checks `confirm` itself (with an MCP-worded message, same code) before the
+  service, which checks it again.
+- **Bounded reads beyond the plan.** `get_design_format` without a section returns the contents
+  (the reference is 76 KB); `get_example` returns files over 48 KB as an outline to read by
+  top-level field (the recurring fixture is 100 KB); `get_table_rows` without `table` lists the
+  tables and `get_tag_values` without `tags` lists the tags (the plan had no listing tools).
+  `get_table_rows` returns 1-50 rows (default 20); `get_tag_values` 1-4 tags over 1-744 hours,
+  200 points per tag.
+- **get_integration_spec** returns `{simulation, dataset, built, spec}` (the Atlas starter is
+  `spec.atlas`, not repeated) or, with `format: "markdown"`, the Markdown alone.
+- **The image** now also copies `third-party/` to `/opt/datasim/notices` (Dockerfile and its
+  dockerignore). The image was not built in this phase (Phase 4 builds it): that change and the
+  embedded resources inside the container are unverified there; the embedding itself is covered by
+  the tests, which read the resources from the built assembly.
+
+Open: the end-to-end check on a test container (above); Phase 4 (version, release notes, KB
+article, image). `docs/kb` is not in this copy.
+</implementation-note>

@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Protocol;
 
 namespace IndustrialDataSim.Web;
 
@@ -23,15 +24,24 @@ namespace IndustrialDataSim.Web;
 /// Safety: the page has no login. It listens on loopback by default and is
 /// meant to be published only on the host (127.0.0.1:&lt;port&gt;) or a trusted
 /// network. Requests are limited to 64 KiB (an attachment upload to 10 MB of file,
-/// a design-file route, WebApp.DesignFiles.cs, to 2 MiB); bodies must be JSON; Host headers
+/// a design-file route, WebApp.DesignFiles.cs, to 2 MiB, the MCP endpoint to 2 MiB plus
+/// 64 KiB for the call around a design); bodies must be JSON; Host headers
 /// must be in FLOWSIM_WEB_ALLOWED_HOSTS; and every state-changing request
 /// (POST, PUT, DELETE) whose Origin header is present must come from the page's own
 /// origin. Browsers always send Origin on these requests, so another web page
 /// cannot drive the API; scripts on the host that send no Origin are allowed.
+/// The MCP endpoint (/mcp, PlantSimMcp.cs) refuses a foreign Origin on every method,
+/// GET included: MCP clients send none, so any Origin there is a web page, and the
+/// check stops a page that reached it through DNS rebinding (the host check catches
+/// most of those already, as a rebound name is not in the allowed list).
 /// </summary>
 public static partial class WebApp
 {
     public const long MaxRequestBytes = 64 * 1024;
+    /// <summary>The MCP endpoint's request limit: a design file of up to 2 MiB plus the JSON-RPC call around it.</summary>
+    public const long MaxMcpRequestBytes = DesignFileService.MaxDesignBytes + 64 * 1024;
+    /// <summary>Where the MCP server answers (Streamable HTTP).</summary>
+    public const string McpPath = "/mcp";
     /// <summary>One attachment upload: a 10 MB file as base64 (4/3 larger) plus its JSON wrapper.</summary>
     public const long MaxAttachmentRequestBytes = AttachmentReader.MaxFileBytes / 3 * 4 + 64 * 1024;
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -61,6 +71,15 @@ public static partial class WebApp
         var designFiles = new DesignFileService(services, hosting);
         builder.Services.AddSingleton(designFiles);
         if (options.HostPlants) builder.Services.AddHostedService(_ => hosting);
+        // The MCP server (PlantSimMcp.cs). Stateless: every call stands alone (no session to keep
+        // or expire), which is all the tools need; they never call back into the client.
+        builder.Services.AddMcpServer(mcp =>
+            {
+                mcp.ServerInfo = new Implementation { Name = PlantSimMcp.ServerName, Title = "PlantSim (Flow Data Simulator)", Version = PlantSimMcp.Version() };
+                mcp.ServerInstructions = PlantSimMcp.Instructions;
+            })
+            .WithHttpTransport(transport => transport.Stateless = true)
+            .WithTools<PlantSimMcp>();
 
         var app = builder.Build();
         var allowedHosts = options.AllowedHosts.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -68,6 +87,17 @@ public static partial class WebApp
         app.Use(async (context, next) =>
         {
             if (Refusal(context, allowedHosts) is { } refusal) { await refusal.ExecuteAsync(context); return; }
+            if (context.Request.Path.StartsWithSegments(McpPath))
+            {
+                // A design file travels inside the call, so /mcp takes up to 2 MiB + 64 KiB (other routes 64 KiB).
+                if (context.Request.ContentLength > MaxMcpRequestBytes)
+                {
+                    await Error(StatusCodes.Status413PayloadTooLarge, "mcp.request_too_large",
+                        $"MCP requests are limited to {MaxMcpRequestBytes / 1024} KiB (a design file up to {DesignFileService.MaxDesignBytes / 1024 / 1024} MiB as a JSON object). Shorten descriptions or split the plant.").ExecuteAsync(context);
+                    return;
+                }
+                if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = MaxMcpRequestBytes;
+            }
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'";
@@ -96,6 +126,7 @@ public static partial class WebApp
         MapDesignFiles(app, designFiles);
         MapDesigns(app, services);
         MapBrowse(app, services, hosting);
+        app.MapMcp(McpPath);
         app.MapGet("/api/health", async (bool? refresh, CancellationToken stop) =>
         {
             var gage = refresh == true ? await services.Gage.Check(force: true, stop) : services.Gage.Current;
@@ -119,13 +150,17 @@ public static partial class WebApp
         if (!allowedHosts.Contains(host) && !allowedHosts.Contains("*"))
             return Error(StatusCodes.Status421MisdirectedRequest, "web.host_not_allowed", "This page only answers on the host names in FLOWSIM_WEB_ALLOWED_HOSTS. Open it as http://localhost:<port>, or add the name you use to that setting.");
         bool changesState = HttpMethods.IsPost(context.Request.Method) || HttpMethods.IsDelete(context.Request.Method) || HttpMethods.IsPut(context.Request.Method);
-        if (!changesState) return null;
+        bool mcp = context.Request.Path.StartsWithSegments(McpPath);
+        if (!changesState && !mcp) return null;
         if (context.Request.Headers.Origin is { Count: > 0 } origin)
         {
             string own = $"{context.Request.Scheme}://{context.Request.Host}";
             if (!string.Equals(origin.ToString(), own, StringComparison.OrdinalIgnoreCase))
-                return Error(StatusCodes.Status403Forbidden, "web.cross_origin", "This request came from another web page. Use the interview page itself to change interviews and plants.");
+                return mcp
+                    ? Error(StatusCodes.Status403Forbidden, "web.cross_origin", "The MCP endpoint does not answer web pages from other sites. Connect an MCP client such as Claude Code (claude mcp add --transport http plantsim http://<host>:8480/mcp); it sends no Origin header.")
+                    : Error(StatusCodes.Status403Forbidden, "web.cross_origin", "This request came from another web page. Use the interview page itself to change interviews and plants.");
         }
+        if (!changesState) return null;
         if (context.Request.ContentLength > 0 || context.Request.Headers.TransferEncoding.Count > 0)
         {
             string? type = context.Request.ContentType;

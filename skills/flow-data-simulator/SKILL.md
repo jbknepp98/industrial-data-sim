@@ -1,222 +1,131 @@
 ---
 name: flow-data-simulator
-description: Interview the user about what a Timebase demo or PoC should show, then build and run a matching simulated plant with the Flow Data Simulator, where transactions (orders, maintenance tickets, quality results, shipments) and time-series tags come from one clock and stay aligned. Use when the user wants to create, preview, build, run, extend, re-anchor or remove a demo plant, manufacturing simulation, synthetic plant data, or simulated SQL records plus Historian tags for Timebase, for example "build a demo plant for a bottling customer", "simulate a factory with breakdowns and work orders", "add a quality area to the Bluebird sim", "move the demo to next Tuesday", or "spin up simulated data for Atlas and Connect".
+description: Design a simulated plant for a Timebase demo or PoC together with the user as a PlantSim design file, then validate, preview, build and run it through the PlantSim MCP server, where transactions (orders, work orders, quality results, holds, downtime) and Historian tags come from one engine and one clock and recurring stories keep the data current. Use when the user wants to create, preview, build, run, change, check or remove a demo plant, manufacturing simulation, synthetic plant data, or simulated SQL records plus Historian tags for Timebase, for example "build a demo plant for a bottling customer", "simulate a data hall with a fan that keeps failing", "add a quality hold story to the plant", "what happened in the demo plant this week", or "spin up simulated data for Atlas and Connect".
 ---
 
-# Flow Data Simulator: plant interview and build
+# PlantSim (Flow Data Simulator): design files through MCP
 
-The Flow Data Simulator runs a small plant on one deterministic clock:
+PlantSim runs simulated plants for Timebase demos. One deterministic engine and one clock
+produce both:
 
-- **Production:** sales orders become production orders, then a line schedule
-  (changeovers, runs, minor stops).
-- **Maintenance:** breakdowns show in the signals first, then a detector raises
-  a downtime event and a maintenance ticket. The line stays down until a
-  technician completes the ticket.
-- **Quality, if enabled:** a sample per finished run; out-of-spec results put
-  the lot on hold.
-- **Shipping, if enabled:** released lots ship against their sales orders, and
-  holds delay shipments.
+- the plant's **transaction tables** in PlantSim's own Postgres (`flow_data_sim`, tables
+  `<prefix>_<table>`): orders, work orders, quality results, holds, downtime, whatever the
+  design declares;
+- its **Historian tags**, written to the plant's own Dataset (named after the plant).
 
-Rows go live to Postgres (`flow_data_sim`, tables `simulationname_purpose`), and
-tags go to Timebase Historian, both from the same run. Your job is to turn the
-user's story into a plant model, show a preview, and build and run it only after
-they approve.
+A plant is a **design file** (JSON, `"kind": "plant-design"`) that you write with the user in
+this session. PlantSim checks it, previews it, builds it and keeps it running live. **Stories**
+(a failure with its warning signs, a drift, a quality hold, a red herring) can **recur** at
+seeded random times, so every demo always has recent examples and the plant never needs
+re-anchoring.
 
-Repository: the `industrial-data-sim` working copy (this skill lives in its
-`skills/` folder). Reference docs there:
+PlantSim does **not** build Connect connectors or Atlas models. It hands you the exact spec
+(`get_integration_spec`); build them with the Connect and Atlas MCP servers and their skills.
 
-- `docs/plant-simulation.md`: model fields, commands, Postgres and live run.
-- `docs/design-plant-simulation.md`: design and owner decisions.
-- `examples/plants/bluebird-bev.json`: a complete worked example.
+## Connect to PlantSim
 
-## The web page comes first when it is installed
-
-The web container `flow-data-simulator-web` runs the same interview, library
-and engine as a page in the Timebase stack, with no Claude Code needed. Check
-for it before interviewing here:
+Look for the `plantsim` MCP tools (`get_design_format`, `validate_design`, …). If they are
+missing, the user adds the server (it runs in the PlantSim web container on the Mac Mini):
 
 ```bash
-curl -s http://localhost:8480/api/health
+claude mcp add --transport http plantsim http://jeffs-mac-mini.local:8480/mcp
 ```
 
-- **It answers:** point the user to <http://localhost:8480>. On a 3.0 page
-  (3.0.0 and later) **+ New plant** designs a plant of any industry: the
-  interviewer assesses the needs, confirms the plan, then the AI designs it in
-  five checked stages with a realism review (10 to 30 minutes, several hundred
-  thousand Gage tokens); **Designs** lists saved designs and starts a new plant
-  from one. Older plants keep their storyline interview. The page
-  interviews them (Claude through Pulse Gage; they can attach files), shows
-  the plan on **Review plan**, builds it only on their **Approve plan** click,
-  hosts it inside the container (surviving restarts), and offers the demo
-  guide, Connect spec, Atlas starter and Gage kit per plant. To change a page
-  plant, they ask the interviewer there; approving the change rebuilds it in
-  place after a double confirmation. Each plant approved there gets its own Historian
-  Dataset, named after it, with a 365-day purge age. Plants approved there are managed there: stop, start and
-  remove them on its Plants tab, never with `plant run` or `plant remove` here.
-  Opening a plant there (its own tab) shows its Summary, trends from its own
-  Dataset and its Postgres tables, read-only; point the user there to look
-  inside a page-built plant instead of querying it by hand.
-- **It does not answer:** offer the setup (`deployment/web/README.md` in the
-  repository: Pulse client with the `Pulse` and `Historian` audiences, a Soft
-  client policy, the Gage model, `plant gage-check`),
-  or carry on with the CLI path below.
-- **Use the CLI path below** when the page is not installed, when the user
-  wants Claude Code to drive, or for what the page does not do: hand-written
-  models, edits to a running plant, re-anchoring.
+If calls fail with 421 `web.host_not_allowed`, the host name is not in the container's
+`FLOWSIM_WEB_ALLOWED_HOSTS`; tell the user (it is a deployment setting, not yours to change).
+The tools, inputs and errors are in the repository's `docs/plantsim-mcp.md`; the format is
+`docs/plant-design-format.md` (also served by `get_design_format`).
 
 ## Rules (owner decisions; do not relax them)
 
-- **Keep plants small:** at most 2 lines, few units, the minimum staff that
-  tells the story, and few SKUs. The validator enforces the limits.
-- **One shared Postgres database,** `flow_data_sim`, reused by every simulation.
-  Table names are lower case `simulationname_purpose`. A simulation only ever
-  touches its own prefix. Never drop, edit or write tables of another
-  simulation, or anything the simulator did not create.
-- **Historian writes go only to the Dataset in the deployment env file.**
-  Never write, reconfigure or delete other Datasets.
-- **Always show the preview and get the user's approval before `plant build`
-  or `plant run`.**
-- **Stop the plant with `docker stop`.** The container's stop signal is SIGINT;
-  never use `docker kill`.
-- **Never print or commit secrets.** The env files in `~/flow-data-simulator/config` are private.
+- **Ask before anything that drops data.** `update_plant` rebuilds a plant in place (its tables
+  and the tag history in its Dataset are deleted); `remove_plant` drops its tables and, with
+  `deleteDataset`, its Dataset. Both need `confirm: true`: send it only after the user says yes
+  in this conversation, naming the plant and what goes.
+- **Preview before building**, and show the user the preview summary. Build only after they
+  approve.
+- **PlantSim owns only its own plants.** Never touch tables, Datasets or plants PlantSim did
+  not create (other demos, `flow-demo-db`, other Datasets). PlantSim writes to its own Postgres,
+  never to `flow-demo-db`.
+- **Test names.** Plants built only to try something are named `PlanTest…` and removed after.
+- **Never print secrets.** Connect credentials are the user's to enter; say where they are,
+  never what they are.
 
-## 1. Interview: need first
+## 1. Understand the demo
 
-Follow the shared script `examples/storylines/interview.md`, the same one the
-web interview uses. In short:
+Before writing anything, agree with the user on:
 
-1. **Audience:** roles, industry and product, and the one or two problems that
-   cost them the most, with a recent example.
-2. **Their systems:** ERP and CMMS (SAP and SAP PM are common), MES or LIMS,
-   historian and SCADA (Ignition is common).
-3. **Constraints:** sensitivity to AI and cloud; the history must fit the
-   Dataset purge age. If the demo is days away, run the plant continuously or
-   rebuild it nearer the day: its times are relative to now.
-4. **Storylines:** propose 1–3 from `examples/storylines/storylines.json`.
-   They come from 43 real customer meetings. Rank by industry, then roles,
-   then KPIs, and explain each with its `pitch`. Only `available` storylines
-   can be built. For `planned` or `later` ones, say "not in the simulator
-   yet", offer the storyline in its `closest` field, and record the request
-   in the demo guide. Chosen storylines must share a base plant; some run on
-   several (`base` plus `variants`), and `plant compose` picks one they all
-   run on. Keep a storyline's own `timeline.backfill` (5a: 14 days, 5b: 10
-   days): a shorter history loses its baseline or its recovery. When that is
-   longer than the Dataset's purge age, say so: Historian drops the oldest
-   points, Postgres keeps every row.
-5. **Plant:** names that feel like theirs (simulation name in PascalCase, for
-   example `AcmeNuggs`; site, line and product names). Change rates or staff
-   only if the story requires it. Keep plants small.
+1. **Audience and problem:** roles, industry and product, and the one or two problems that cost
+   them the most (with a recent example).
+2. **Their systems:** ERP/CMMS, MES/LIMS, historian/SCADA, so tables and names feel familiar.
+3. **The stories** the data must tell, each as a moment the presenter can point at: what
+   happens, which tags show it first, which rows record it, how often it should recur
+   (for example "the CRAH-3 fan degrades and fails about every two weeks, on a weekday").
+   Include one red herring if the audience likes to investigate.
+4. **The plant:** a simulation name in PascalCase (it names the Dataset and the table prefix),
+   site and equipment names that feel like theirs, and only the areas the stories need.
 
-The stages are a checklist, not a strict order: follow the user's lead, but
-cover all of them before composing. The script (`interview.md`) has the details:
-evidence counts, mapping the user's words to library ids, and the `closest`
-rule.
+Use the question tool when available, with a recommended default first. Never use real
+people's names unless the user gives them.
 
-Use the question tool when it is available, with a recommended default first.
-Never use real people's names unless the user gives them.
+## 2. Write the design file
 
-## 2. Compose and validate the model
+1. `get_design_format` (no section) for the contents, then read the sections you need: at
+   least "Rules for the whole file", "Top level", "Assets", "Tables", "Signals", "Stories" and
+   "Formulas".
+2. `list_examples` and `get_example` show complete designs. `recurring-stories-demo` shows
+   recurring stories; large examples come as an outline, read them a field at a time. Use them
+   for shape, then write the user's plant, not a copy.
+3. Write the file in the working folder (for example `designs/<Simulation>.json`) so the user
+   keeps it under version control. Give recurring stories a `recur` (`every`, `first`,
+   optional `window` and `spacing`) so they repeat.
 
-Compose the model from the library, then validate it:
+## 3. Validate and preview
 
-```bash
-dotnet run --project src/IndustrialDataSim.Cli -- plant compose examples/storylines ~/flow-data-simulator/models/<Simulation>.json <Simulation> <storylineId> [<storylineId> ...]
-docker run --rm -v ~/flow-data-simulator/models:/models:ro flow-data-simulator:2.0.0-dev plant validate /models/<Simulation>.json
-```
+1. `validate_design` with the file. Fix every issue at its JSON path and validate again until
+   `valid` is true.
+2. `preview_design` (default 72 hours ahead). Fix every **blocking** finding (each has a fix),
+   tags out of range, KPIs outside their band and run-time issues, then preview again.
+3. Summarize for the user: tables and row counts, KPIs, the story occurrences in the window and
+   when the next ones come. Ask them to approve or change it; iterate.
 
-- **Running compose in Docker:** mount the library with
-  `-v <repo>/examples/storylines:/storylines:ro` and pass `/storylines`.
-- **Adjusting the composed model:** edit the file afterwards for names, people
-  or tuning. Use `examples/plants/bluebird-bev.json` as the field reference.
-  Every field is required unless the docs say otherwise, and unknown fields
-  are rejected.
-- **Errors:** every reported error names its field path and the correction;
-  fix them all.
-- **A plant no storyline fits:** write the model by hand from the Bluebird
-  example.
+## 4. Build and watch
 
-### Tuning the story (do the arithmetic, then check it in the preview)
+- `build_plant` with the approved file (optionally `backfillDays`, 1-60). It creates the
+  Dataset, the tables, backfills history and goes live.
+- `plant_status` until `state` is `live` (backfilling takes seconds to minutes). `list_plants`
+  shows every PlantSim plant.
+- Check the data without the page: `get_table_rows` (no table: the table list) and
+  `get_tag_values` (no tags: the tag list; up to 4 tags, 200 points each).
 
-- **Breakdowns per week** for a mode ≈ (run hours per week) / `mtbfRunHours`.
-  A line running about 65% of the week runs about 110 hours.
-- **Line capacity in orders per day** ≈ 1440 × (share of the day available) /
-  (`changeoverMinutes` + cases per order / `casesPerMinute`). Set
-  `ordersPerDay` to about 80–90% of total capacity for a busy plant.
-- **Late orders** need tight due dates (`dueDays` around 1–2.5). Breakdowns on
-  a line only make orders late when the other line cannot absorb the work.
-- **Warning hours:** vibration (and fill volume, on fillers) drifts over this
-  period before the failure. Use 6–12 h for a predictive-maintenance story, and
-  0 for sudden failures.
-- **Minor stops** must be shorter than `detectionMinutes`. Anything longer is a
-  breakdown and needs a failure mode.
+## 5. Prepare a demo
 
-## 3. Preview and approval
+`story_moments` (for example `pastDays: 7`, `aheadDays: 3`) lists each story's recent
+occurrences with when they happened, the rows they wrote, the tags to trend and the time
+window, plus what is coming. Turn it into a short demo guide for the presenter: what to show,
+in which order, and what each moment means for the audience's problem.
 
-Generate the preview, then render it as a page:
+## 6. Connect and Atlas
 
-```bash
-docker run --rm -v ~/flow-data-simulator/models:/models -v /tmp/plant-preview:/out flow-data-simulator:2.0.0-dev plant preview /models/<Simulation>.json /out/preview.json 24
-python3 scripts/render_plant_preview.py /tmp/plant-preview/preview.json /tmp/plant-preview/page --title "<Plant name>" --note "<what to look at>"
-```
+`get_integration_spec` (`name`, or `design` for a plant not built yet; `format: "markdown"` for
+a readable version) gives the Connect mapping spec (tables, columns, keys, incremental queries
+on `row_version`, topics) and the Atlas starter (`spec.atlas`: types and instances). Build them
+with the Connect and Atlas MCP servers and their skills (for example `timebase-atlas:build-domain`
+and `timebase-atlas:map-instances`). The Connect reader login is the user's to enter.
 
-Publish the page folder (`index.html` plus `page-data.json`) as an Artifact. Then
-summarize for the user:
+## Changing, stopping and removing
 
-- the headline numbers: orders, on-time %, breakdowns, tickets, and how long
-  each line spends in each state;
-- whether every planted storyline shows up as intended, for example the
-  vibration rise before the planted failure, and its ticket and downtime rows.
+- **Change a plant:** edit the file, validate and preview it, show the user what changes, then
+  (after they confirm the rebuild) `update_plant` with `confirm: true`. Same name, fresh
+  history anchored at now. An unchanged file is refused.
+- **Pause:** `stop_plant` / `start_plant`. Nothing is deleted; it catches up on start.
+- **Remove:** after the user confirms, `remove_plant` with `confirm: true`, and
+  `deleteDataset: true` only if they want the tag history gone too.
 
-Ask the user to approve, or to tell you what to change. Iterate on the model
-until they approve. Never build before approval.
+## Other ways in
 
-## 4. Build and run
-
-Once the user approves:
-
-```bash
-docker run --rm --network timebase-2-0-beta_default --env-file ~/flow-data-simulator/config/datasim.env \
-  -v ~/flow-data-simulator/models:/models:ro flow-data-simulator:2.0.0-dev plant build /models/<Simulation>.json
-docker run -d --name <simulation>-plant --restart unless-stopped --stop-signal SIGINT --stop-timeout 120 \
-  --network timebase-2-0-beta_default --env-file ~/flow-data-simulator/config/datasim.env \
-  -v ~/flow-data-simulator/certs:/certs:ro flow-data-simulator:2.0.0-dev plant run <Simulation>
-```
-
-- **Build** fixes the anchor ("now") and stores the model in Postgres. Every
-  restart replays the identical history.
-- **Run** backfills, then follows real time until stopped. Watch
-  `docker logs <simulation>-plant` for `plant.live`.
-- **Status:** `plant status <Simulation>` shows the progress.
-
-Afterwards, give the user:
-
-- the table names and the read-only Connect login: user `flowsim_reader`, host
-  `flow-data-sim-pg`, port 5432, database `flow_data_sim`. The password is in
-  `~/flow-data-simulator/config/postgres.env`; tell them where it is, never what
-  it is;
-- the tag root;
-- the Connect mapping spec and the Atlas starter. Generate them from the
-  approved model with the same anchor that `plant build` reported:
-
-  ```bash
-  docker run --rm -v ~/flow-data-simulator/models:/models:ro -v ~/flow-data-simulator/specs:/out flow-data-simulator:2.0.0-dev \
-    plant connect-spec /models/<Simulation>.json /out/<Simulation> <anchorUtc>
-  ```
-
-  Summarize the spec, and offer to model the Atlas starter with the
-  atlas-data-modeling skill. Sensors are separate nodes; tickets and other
-  records are query-backed properties, not instances.
-- **The demo guide:** fill `examples/storylines/demo-guide.md` from the
-  interview's audience notes and each chosen storyline's `talkTrack`. Use the
-  real tag root and table prefix, and the times of each storyline's moment
-  from the preview. Give it to the user as a page or file. It is what makes
-  the demo mean something to the audience.
-
-## Changing a running plant
-
-- **Re-anchor or change the model:** stop the container, then
-  `plant remove <Simulation> --confirm`, which drops only that simulation's
-  tables, then build and run again. Tags already in Historian stay.
-- **Small changes:** use a new simulation name (for example `BluebirdBev2`)
-  rather than editing a model in place. A stored model that no longer
-  reproduces its history stops with `plant.history_mismatch`.
+- **The web page** (`http://<host>:8480`) lists, browses, stops, starts and removes the same
+  plants. Its built-in AI interview still exists but is not the way plants are designed now.
+- **The HTTP API** (`/api/design-files`, same service) and the **CLI** (`plant validate`,
+  `plant preview`, 2.0 `plant compose`/`build`/`run`) remain for scripts and for 2.0 plants;
+  see `docs/plant-simulation.md` and `deployment/web/README.md`.

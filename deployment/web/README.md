@@ -228,6 +228,22 @@ deleted) and needs `confirm: true`. Every endpoint, option and error code is in
 [plant-simulation.md](../../docs/plant-simulation.md#30-the-design-file-service-design-files-phase-2).
 Like the page, the API has no login: keep it on the host or a trusted network.
 
+## MCP server (Claude sessions)
+
+The container also serves an MCP server at `/mcp` (Streamable HTTP) with the same design-file
+service as tools: read the format and examples, validate, preview, build, update, remove,
+start and stop plants, story moments, the Connect and Atlas integration spec, and bounded reads
+of a plant's rows and tags. Connect Claude Code to it:
+
+```sh
+claude mcp add --transport http plantsim http://jeffs-mac-mini.local:8480/mcp
+```
+
+The name in the URL must be in `FLOWSIM_WEB_ALLOWED_HOSTS` (`web.env`); `localhost` works on the
+host itself. Like the page it has no login (LAN only); it refuses requests from web pages (any
+`Origin` other than its own), and `update_plant` and `remove_plant` need `confirm: true`. Tools,
+workflow and safety: [plantsim-mcp.md](../../docs/plantsim-mcp.md).
+
 ## Operating it
 
 - **Stop:** `docker compose -f deployment/web/compose.snippet.yml stop`, or
@@ -275,6 +291,10 @@ Like the page, the API has no login: keep it on the host or a trusted network.
 | `design_file.plant_exists`, `design_file.dataset_exists` | A plant or Dataset already has the file's simulation name: update the plant (`PUT /api/design-files/{name}` with `confirm: true`) or rename the simulation |
 | `design_file.unchanged` | The file is what the plant already runs: change the file first |
 | `design_file.too_large` | Design-file requests are limited to 2 MiB |
+| `claude mcp add` connects but every call fails with 421 | Add the host name in the MCP URL to `FLOWSIM_WEB_ALLOWED_HOSTS` and restart the container |
+| `web.cross_origin` on `/mcp` | The request came from a web page; connect an MCP client (it sends no `Origin`) |
+| `mcp.request_too_large` | MCP requests are limited to 2 MiB + 64 KiB: send the design as a JSON object, shorten descriptions or split the plant |
+| `mcp.tool_failed` | An MCP tool failed unexpectedly: check `GET /api/health` (database, Gage) and the container log, then retry |
 | `approve.dataset_exists` | Historian already has a Dataset with the plant's name: ask the interviewer for another name, or delete that Dataset in Historian if it is no longer needed |
 | `remove.dataset_failed` | The plant was removed but its Dataset could not be deleted: delete it in Historian → Datasets |
 | `interview.attachment_type`, `interview.attachment_unreadable` | Save the file in a supported format (`.xlsx`, `.docx`, PDF, UTF-8 CSV) and attach it again; the message says which |

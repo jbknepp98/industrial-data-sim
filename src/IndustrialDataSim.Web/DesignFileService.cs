@@ -243,7 +243,7 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
             if (existing is not null)
                 throw Owned(model.Simulation)
                     ? new DesignFileRefusal(StatusCodes.Status409Conflict, "design_file.plant_exists",
-                        $"A plant named {model.Simulation} already runs. To change it, update it in place (PUT /api/design-files/{model.Simulation} with confirm: true); to run a second plant, give the file another simulation name.")
+                        $"A plant named {model.Simulation} already runs. To change it, update it in place (PUT /api/design-files/{model.Simulation} or the MCP tool update_plant, with confirm: true); to run a second plant, give the file another simulation name.")
                     : new DesignFileRefusal(StatusCodes.Status409Conflict, "design_file.plant_exists",
                         $"Another tool already registered a plant named {model.Simulation}, and the page never touches it. Give the file another simulation name, then build again.");
 
@@ -336,7 +336,7 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
                         $"{name} was not rebuilt: its Dataset {replaced.EmptiedDataset} could not be emptied ({replaced.FailureMessage}). Its tables are unchanged and it runs as before. Check Historian → Datasets, then update again.");
                 case ReplaceFailure.Admit:
                     throw new DesignFileRefusal(StatusCodes.Status500InternalServerError, "design_file.rebuild_failed",
-                        $"{name}'s old tables were removed, but the new design could not be admitted: {replaced.FailureMessage} Validate the file, then build it again (POST /api/design-files).");
+                        $"{name}'s old tables were removed, but the new design could not be admitted: {replaced.FailureMessage} Validate the file, then build it again (POST /api/design-files or the MCP tool build_plant).");
             }
 
             var needs = owner.NeedsJson is null ? new JsonObject() : JsonNode.Parse(owner.NeedsJson)!.AsObject();
@@ -366,7 +366,7 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
     public async Task<PlantRemoval> Remove(string name, bool confirm, bool deleteDataset)
     {
         if (!confirm)
-            throw new DesignFileRefusal(StatusCodes.Status400BadRequest, "remove.confirm_required", "Removing drops the plant's tables. Confirm in the page (it sends ?confirm=true).");
+            throw new DesignFileRefusal(StatusCodes.Status400BadRequest, "remove.confirm_required", "Removing drops the plant's tables. Confirm it: the page sends ?confirm=true, the MCP tool remove_plant takes confirm: true.");
         RefuseUnowned(name);
         await changes.WaitAsync();
         try
@@ -551,6 +551,30 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
     /// <summary>One page plant's state.</summary>
     public DesignFilePlant Status(string name) => Describe(RequirePagePlant(name));
 
+    /// <summary>The state of any plant this page built (either engine), as after start or stop.</summary>
+    public DesignFilePlant Describe(string name) => Describe(Store(() => PagePlants.Find(services, name)) ?? throw NotBuiltHere(name));
+
+    /// <summary>
+    /// Starts a page plant again (the MCP tool start_plant; the page's POST /api/plants/{name}/start
+    /// takes the same steps): hosting is enabled in the registry, so it also starts after a restart,
+    /// and the plant catches up from its snapshot.
+    /// </summary>
+    public void Start(string name)
+    {
+        RefuseUnowned(name);
+        Store(() => { services.Registry.SetHostingEnabled(name, true); return true; });
+        hosting.StartPlant(name);
+    }
+
+    /// <summary>Stops a page plant until it is started again (the MCP tool stop_plant; the page's stop takes the same steps). Nothing is deleted.</summary>
+    public async Task Stop(string name)
+    {
+        RefuseUnowned(name);
+        Store(() => { services.Registry.SetHostingEnabled(name, false); return true; });
+        await hosting.StopPlant(name);
+        services.Log.Write("plant.stop_requested", name, new { message = "Stopped through the MCP tool stop_plant." });
+    }
+
     private DesignFilePlant Describe(PlantRegistration registration)
     {
         string name = registration.Simulation;
@@ -629,15 +653,15 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
     /// <summary>The registration of a plant this page built; 404 for any other name, 409 for a 2.0 plant.</summary>
     private PlantRegistration RequirePagePlant(string name)
     {
-        var registration = Store(() => PagePlants.Find(services, name));
-        if (registration is null)
-            throw new DesignFileRefusal(StatusCodes.Status404NotFound, "design_file.plant_not_found",
-                $"No plant named {name} was built on this page. List the plants (GET /api/plants), or build it from its file (POST /api/design-files).");
+        var registration = Store(() => PagePlants.Find(services, name)) ?? throw NotBuiltHere(name);
         if (registration.Engine != PlantEngines.Design)
             throw new DesignFileRefusal(StatusCodes.Status409Conflict, "design_file.not_design_plant",
                 $"{name} is a 2.0 plant. Design files are 3.0 plant designs; change {name} in its interview, or build a new plant from a design file.");
         return registration;
     }
+
+    private static DesignFileRefusal NotBuiltHere(string name) => new(StatusCodes.Status404NotFound, "design_file.plant_not_found",
+        $"No plant named {name} was built on this page. List the plants (GET /api/plants or the MCP tool list_plants), or build it from its file (POST /api/design-files or build_plant).");
 
     private static PlantDesign StoredDesign(PlantRegistration registration)
     {

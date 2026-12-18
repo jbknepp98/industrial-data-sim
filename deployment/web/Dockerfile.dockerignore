@@ -8,5 +8,6 @@
 !examples/designs/**
 !docs/plant-design-format.md
 !tools/plant-preview/**
+!third-party/**
 **/bin/
 **/obj/

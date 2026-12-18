@@ -21,7 +21,8 @@ WORKDIR /src
 COPY global.json Directory.Build.props IndustrialDataSim.slnx ./
 COPY src/ src/
 COPY examples/storylines/ examples/storylines/
-# Embedded in the Interview assembly for the AI design prompts (3.0).
+# Embedded in the Interview assembly for the AI design prompts (3.0), and in the web
+# assembly for the MCP tools get_design_format, list_examples and get_example.
 COPY docs/plant-design-format.md docs/plant-design-format.md
 COPY examples/designs/ examples/designs/
 COPY tools/plant-preview/ tools/plant-preview/
@@ -46,6 +47,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libicu76 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 datasim
 COPY --from=build /out/app/ /opt/datasim/app/
+# License texts of bundled third-party packages (third-party/NOTICES.md lists them).
+COPY third-party/ /opt/datasim/notices/
 USER datasim
 WORKDIR /opt/datasim/app
 # Listen on every container interface; publish the port on the host's loopback

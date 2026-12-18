@@ -184,8 +184,11 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
     private static BrowseRefusal UnknownTable(string simulation, string table) =>
         new(404, "browse.unknown_table", $"{simulation} has no table named {table}. Pick one from its table list.");
 
-    /// <summary>One page of a table's rows, newest first by default.</summary>
-    public object Rows(string simulation, string table, string? sort, string? dir, string? q, bool deleted, int page)
+    /// <summary>
+    /// One page of a table's rows, newest first by default. <paramref name="pageSize"/> (1 to
+    /// <see cref="PageSize"/>) is smaller only for the MCP tool get_table_rows.
+    /// </summary>
+    public object Rows(string simulation, string table, string? sort, string? dir, string? q, bool deleted, int page, int pageSize = PageSize)
     {
         var found = Registration(simulation);
         List<PlantColumn> columns;
@@ -209,7 +212,9 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
         string? search = string.IsNullOrWhiteSpace(q) ? null : q.Trim();
         if (search is { Length: > MaxSearchLength })
             throw new BrowseRefusal(400, "browse.bad_search", $"Search for at most {MaxSearchLength} characters.");
-        if (page < 1 || (long)(page - 1) * PageSize > MaxOffset)
+        if (pageSize is < 1 or > PageSize)
+            throw new BrowseRefusal(400, "browse.bad_page_size", $"Ask for 1 to {PageSize} rows at a time.");
+        if (page < 1 || (long)(page - 1) * pageSize > MaxOffset)
             throw new BrowseRefusal(400, "browse.bad_page", $"Pages run from 1 to {MaxPage}. Narrow the rows with the search box to reach older ones.");
 
         var where = new List<string>();
@@ -223,14 +228,14 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
         {
             var list = new List<NpgsqlParameter>();
             if (search is not null) list.Add(new NpgsqlParameter("pattern", pattern));
-            if (withOffset) list.Add(new NpgsqlParameter("offset", (page - 1) * PageSize));
+            if (withOffset) list.Add(new NpgsqlParameter("offset", (page - 1) * pageSize));
             return list;
         }
 
         string from = Quote(table);
         string select = $"SELECT {string.Join(", ", columns.Select(c => Quote(c.Name)))} FROM {from}{filter} " +
-                        $"ORDER BY {Quote(sortColumn)} {direction.ToUpperInvariant()} NULLS LAST, row_version DESC LIMIT {PageSize} OFFSET @offset";
-        var (names, rows) = services.Plants.ReadOnlyQuery(select, Parameters(withOffset: true), PageSize);
+                        $"ORDER BY {Quote(sortColumn)} {direction.ToUpperInvariant()} NULLS LAST, row_version DESC LIMIT {pageSize} OFFSET @offset";
+        var (names, rows) = services.Plants.ReadOnlyQuery(select, Parameters(withOffset: true), pageSize);
         var (_, count) = services.Plants.ReadOnlyQuery($"SELECT count(*) FROM {from}{filter}", Parameters(withOffset: false), 1);
 
         return new
@@ -239,7 +244,7 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
             columns = names,
             rows = rows.Select(r => r.Select(Cell).ToArray()),
             page,
-            pageSize = PageSize,
+            pageSize,
             total = Convert.ToInt64(count[0][0]),
             sort = sortColumn,
             dir = direction,
@@ -288,8 +293,9 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
         return registration.TagCursorUtc is { } cursor && cursor < now ? cursor : now;
     }
 
-    /// <summary>Up to 4 of the plant's tags between start and end, each thinned to at most 1,000 points.</summary>
-    public async Task<object> Trend(string simulation, IReadOnlyList<string> tagNames, DateTimeOffset? start, DateTimeOffset? end, CancellationToken stop)
+    /// <summary>Up to 4 of the plant's tags between start and end, each thinned to at most <paramref name="maxPoints"/> (1,000 for the page).</summary>
+    public async Task<object> Trend(string simulation, IReadOnlyList<string> tagNames, DateTimeOffset? start, DateTimeOffset? end, CancellationToken stop,
+        int maxPoints = TrendThinning.MaxPoints)
     {
         var registration = Registration(simulation);
         // Name → (measure, value type) of every tag the plant publishes, from its own engine's model.
@@ -329,7 +335,7 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
             tags = series.Select(s =>
             {
                 var (measure, valueType) = tags[s.Tag];
-                var (points, thinned) = TrendThinning.Thin(s.Points, from, to, valueType);
+                var (points, thinned) = TrendThinning.Thin(s.Points, from, to, valueType, maxPoints);
                 return new
                 {
                     name = s.Tag, measure, valueType,

@@ -59,7 +59,8 @@ series and Tables, the demo guide, the Gage prompts and the Connect and Atlas br
 design](#30-views-guide-and-briefs-from-the-design-phase-10)); 2.0 plants keep theirs.
 Design files (plan `docs/12172026_design-files-mcp-evergreen-stories/`): Phase 1 adds
 recurring stories (see [Stories](#stories)); Phase 2 takes a design file written in a Claude
-session directly over HTTP ([the design-file service](#30-the-design-file-service-design-files-phase-2)).
+session directly over HTTP ([the design-file service](#30-the-design-file-service-design-files-phase-2));
+Phase 3 serves the same service as MCP tools at `/mcp` ([the MCP server](#30-the-mcp-server-design-files-phase-3)).
 
 ## Commands
 
@@ -1824,6 +1825,38 @@ hour after its end (a past one's stops at what was delivered). An occurrence in 
 listed in both: fired events under past, the rest under upcoming. `stories` sums up each story:
 whether it recurs, its latest start up to through and its next start after it. Up to 200
 occurrences per list (the most recent past ones and the nearest upcoming ones are kept).
+
+## 3.0: the MCP server (design files, Phase 3)
+
+`/mcp` (Streamable HTTP, stateless) in the web container is an MCP server named `plantsim`
+(`Web/PlantSimMcp.cs`, the official C# SDK `ModelContextProtocol.AspNetCore` 2.4.0). A Claude
+session connects with `claude mcp add --transport http plantsim http://<host>:8480/mcp` and works
+through the tools: `get_design_format`, `list_examples`, `get_example`, `validate_design`,
+`preview_design`, `build_plant`, `update_plant`, `remove_plant`, `list_plants`, `plant_status`,
+`start_plant`, `stop_plant`, `story_moments`, `get_integration_spec`, `get_table_rows` and
+`get_tag_values`. The server's instructions teach the workflow (format, write, validate, preview
+and fix, build, story moments, integration spec; Connect and Atlas are built with their own MCP
+servers). Tools, inputs, errors and safety: [plantsim-mcp.md](plantsim-mcp.md).
+
+- **Same code paths.** Each tool calls `DesignFileService`, `PlantBrowser` (rows, tables,
+  series, trend) or the hosting service in process, so validation, refusals, limits and
+  ownership are those of the page and the HTTP API. `start_plant` and `stop_plant` use
+  `DesignFileService.Start`/`Stop` (the page's own stop and start take the same steps).
+- **Answers** are compact JSON text; refusals are tool errors with the service's
+  `{"error": {"code", "message"}, "errors"?}`. Unexpected failures answer `mcp.tool_failed` and
+  log event `mcp.tool_failed` with the tool and error type only.
+- **Bounded reads.** `get_design_format` returns the contents, one section or all;
+  `get_example` returns a file over 48 KB as an outline to read by top-level field;
+  `get_table_rows` returns 1-50 rows (`PlantBrowser.Rows` with a smaller page size);
+  `get_tag_values` reads 1-4 tags over 1-744 hours, thinned to 200 points per tag
+  (`TrendThinning` with a smaller maximum). The format reference and the examples are embedded
+  in the web assembly, so the container needs no docs folder.
+- **Request guard.** `/mcp` answers only on `FLOWSIM_WEB_ALLOWED_HOSTS` (421), refuses any
+  `Origin` other than its own on every method (403 `web.cross_origin`; MCP clients send none,
+  browsers always do, which stops DNS rebinding) and takes requests up to 2 MiB + 64 KiB
+  (`WebApp.MaxMcpRequestBytes`; 413 `mcp.request_too_large` on `Content-Length`, Kestrel's limit
+  otherwise). No authentication (owner decision): LAN only. `update_plant` and `remove_plant` do
+  nothing without `confirm: true`.
 
 ## 3.0 engine
 
