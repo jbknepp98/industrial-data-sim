@@ -12,8 +12,9 @@ permissions:
 # 1.1.0-rc.1: open-ended sessions candidate (owner-approved design, November 21, 2026).
 # 2.0.0-rc.3: the Timebase Plant Simulator page, uploads, rebuild in place, Gage kit and the plant browser (owner-approved candidate, November 23, 2026).
 # 3.0.0-rc.1: AI-designed plants for any industry on a second engine (owner decision 9 of the PlantSim 3.0 plan, November 23, 2026).
+# 3.0.0-rc.2: design files, the design-file service, the MCP server and recurring stories (owner decisions of December 17, 2026).
 env:
-  CANDIDATE_VERSION: 3.0.0-rc.1
+  CANDIDATE_VERSION: 3.0.0-rc.2
 
 concurrency:
   group: verify-${{ github.ref }}
