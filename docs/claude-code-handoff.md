@@ -1,6 +1,6 @@
 # Claude Code project handoff
 
-Updated November 23, 2026, for 3.0.0-rc.1 (2.0 parts from November 22). Owner: Jeff Knepper. Repository:
+Updated December 18, 2026, for 3.0.0-rc.2 (rc.1 parts from November 23, 2.0 parts from November 22). Owner: Jeff Knepper. Repository:
 https://github.com/jbknepp98/industrial-data-sim.git
 
 The repository holds two products. The **plant simulator** (2.0, a release
@@ -10,6 +10,41 @@ candidate) is where current work happens; this first part is about it. The
 
 This document transfers engineering context, not credentials. Never copy secrets
 from chat transcripts, env files or logs into code, prompts, logs or documents.
+
+## 3.0.0-rc.2 status (December 18, 2026)
+
+- **Prepared, not deployed, pushed or tagged:** 3.0.0-rc.2 on branch `feature/v3-design-files`
+  in the Mini's repository `~/dev/plantsim` (edited from the MacBook mirror `~/dev/plantsim-edit`,
+  remote `mini`). Plants are design files written with the user in a Claude session and handed
+  to PlantSim through the MCP server (`/mcp`, 16 tools, [plantsim-mcp.md](plantsim-mcp.md)) or
+  the design-file HTTP service; stories can recur so demos stay current. The AI interview is
+  kept, dormant (owner, December 17, 2026). Scope and gates:
+  [release-3.0.0-specification.md](release-3.0.0-specification.md),
+  [release-3.0.0-acceptance.md](release-3.0.0-acceptance.md). Plan and per-phase notes:
+  [12172026_design-files-mcp-evergreen-stories/](12172026_design-files-mcp-evergreen-stories/plan.md)
+  (phases 1-4; the notes record every test run and the 2026-12-18 end-to-end run on the Mini).
+- **Commits on the branch** (after rc.1's `afdf6fe`): plan; "Design files 1: recurring
+  stories"; "Design files 2: design-file service"; the `signal()` first-sample engine fix;
+  "Design files 3: MCP server"; the end-to-end note; "Design files 4a: fixes from the live
+  run"; "Design files 4: release notes, specification and acceptance"; the version-only commit
+  "3.0.0-rc.2"; the Phase 4 note with the test counts and the image tag.
+- **Image:** `flow-data-simulator-web:3.0.0-rc.2-dev-<sha>` is built on the Mini (tag and size
+  in the Phase 4 note). It has not been run.
+- **Next, each with the owner's approval:**
+  1. Deploy on the Mini (phase-4-plan.md, "Image and deployment"): `pg_dump` of
+     `flow_data_sim` to `~/plant-simulator/backups/`, change the image in
+     `~/plant-simulator/compose.yml`, add `FLOWSIM_READER_SECRET_HINT` to `config/web.env`
+     (for example `` `~/plant-simulator/config/postgres.env` (FLOWSIM_READER_PASSWORD) ``),
+     recreate `plant-simulator-web` (SIGINT stop), check `/api/health`, the registry upgrade
+     and that `/mcp` answers on `jeffs-mac-mini.local:8480`; log it in the Mini project's
+     `CHANGELOG.md`. The 8480 page listed no page plants on December 18 (`GET /api/plants`);
+     confirm with the owner which plants (SteelWorks?) are expected to resume.
+  2. Push the branch, CI on the version commit, tag `v3.0.0-rc.2` (acceptance A13).
+  3. **Pilot (Phase 5):** design a new demo with the owner in a session, build it through the
+     MCP, build its Connect and Atlas side with their own MCP servers, and watch it stay current
+     for several days (acceptance A20). No existing ACME demo is touched.
+- **Open from the live run, not blocking:** none beyond the above; its three findings are fixed
+  in 4a (plain table names, reader password hint, backfill warning).
 
 ## Moved to the Mac Mini (December 16, 2026)
 
@@ -21,7 +56,7 @@ MacBook run (still on the MacBook's 8481, not migrated) need to be designed agai
 for the owner's scoring. Gallo and BluebirdBev stay on the MacBook and were not exported.
 See `CLAUDE.md` for paths and the Docker Hub keychain workaround.
 
-## 3.0 status (November 23, 2026)
+## 3.0.0-rc.1 status (November 23, 2026; superseded by rc.2 above)
 
 - **Prepared, not pushed or tagged:** 3.0.0-rc.1 on branch `feature/v3-any-plant`
   (worktree `wt-timebase-look`). + New plant has the AI design any plant in five checked

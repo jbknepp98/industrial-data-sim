@@ -8,23 +8,28 @@ is the original 1.0 handoff.
 
 The repository holds two products:
 
-- **Plant simulator, 3.0.0-rc.1 prepared** (branch `feature/v3-any-plant`, November 23,
-  2026; version commit local, not pushed or tagged until the owner scores the three
-  live AI-designed plants and approves): + New plant has the AI design any plant (steel,
-  data center, biologics, …) in five checked stages plus a realism review, run by a
-  second engine (`Core/Design`, `Core/Formula`, `Interview/Design`). Scope and gates:
-  `docs/release-3.0.0-specification.md` and `docs/release-3.0.0-acceptance.md`; plan
-  `docs/11232026_any-plant-design-engine/`; format `docs/plant-design-format.md`. 2.0
+- **Plant simulator, 3.0.0-rc.2 prepared** (branch `feature/v3-design-files` in the Mini's
+  repository, December 18, 2026; version commit local, not deployed, pushed or tagged until
+  the owner approves each): plants are **design files** written with the user in a Claude
+  session and handed to PlantSim through its **MCP server** (`/mcp` in the web container, 16
+  tools, no login, LAN only; `docs/plantsim-mcp.md`) or the design-file HTTP service
+  (`/api/design-files…`), with **recurring stories** that keep every demo current. A second
+  engine runs 3.0 plants (`Core/Design`, `Core/Formula`); the rc.1 AI interview and design
+  pipeline (`Interview/Design`) are kept, dormant (owner decision, December 17, 2026; rc.1
+  gates A9-A12 out of scope). Scope and gates: `docs/release-3.0.0-specification.md` and
+  `docs/release-3.0.0-acceptance.md`; plan `docs/12172026_design-files-mcp-evergreen-stories/`
+  (rc.1's: `docs/11232026_any-plant-design-engine/`); format `docs/plant-design-format.md`. 2.0
   plants keep the 2.0 engine; the last tagged candidate is **2.0.0-rc.3** (tag
   `v2.0.0-rc.3`; scope `docs/release-2.0.0-specification.md`, gates
   `docs/release-2.0.0-acceptance.md`). How it works: `docs/plant-simulation.md`; owner
   decisions: `docs/design-plant-simulation.md`. Projects: `src/IndustrialDataSim.Core`
   (engines), `Runtime` (Postgres, Historian, Pulse Gage client), `Interview` (the
   need-first interview tool loop and the design pipeline; Core has no LLM dependency), `Web`
-  (`flow-data-simulator-web`: the interview page with in-container plant hosting) and
-  `Cli`. The web image is built from `deployment/web/Dockerfile`; setup is
-  `deployment/web/README.md`. The interview skill is `skills/flow-data-simulator`
-  (installed copy: `~/.claude/skills`; keep it in sync).
+  (`flow-data-simulator-web`: the page with in-container plant hosting, the design-file
+  service and the MCP server) and `Cli`. The web image is built from
+  `deployment/web/Dockerfile`; setup is `deployment/web/README.md`. The skill is
+  `skills/flow-data-simulator` (design files + MCP; installed copy: `~/.claude/skills`; keep
+  it in sync).
 - **Session simulator, 1.0.1** (tag `v1.0.1`, November 21, 2026; released, deployed in
   Docker for internal use). Unchanged by 2.0. Never open historical demo databases
   with the current runtime merely to inspect them: opening can migrate state. Never
@@ -54,9 +59,11 @@ public base images from `public.ecr.aws/docker/library/...` and tag them. The Ma
 git files, which stalls git.
 
 Mini deployment: compose project `~/plant-simulator` (`plant-simulator-web` on 0.0.0.0:8480,
-`plant-simulator-pg` on 127.0.0.1:5435 with alias `flow-data-sim-pg`), writing to the Mini's
-Timebase stack, hosting the plant SteelWorks. rc.1 live tests run there as a test container
-on 8481 against `plant-simulator-pg` with PlanTest names, only after the owner confirms the run.
+still on the 2.0-era image `flow-data-simulator-web:772c376…` until the owner approves the rc.2
+switch; `plant-simulator-pg` on 127.0.0.1:5435 with alias `flow-data-sim-pg`), writing to the
+Mini's Timebase stack. Its page listed no page plants on December 18, 2026. Live tests run there
+as a test container on 8481 against `plant-simulator-pg` with PlanTest names, only after the
+owner confirms the run.
 
 MacBook deployment (left in place, not migrated, never exported): Postgres `flow-data-sim-pg`,
 `bluebirdbev-plant` (writing to the `Test` Dataset), `flow-data-simulator-web` on 127.0.0.1:8480

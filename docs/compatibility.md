@@ -1,6 +1,30 @@
 # Compatibility record
 
-## Release 3.0.0-rc.1 (prepared November 23, 2026; not yet pushed or tagged)
+## Release 3.0.0-rc.2 (prepared December 18, 2026; not yet deployed, pushed or tagged)
+
+Candidate, not a release: design files, the design-file service, the MCP server and recurring
+stories on top of 3.0.0-rc.1 (see release notes). Same base image (Debian 13 trixie-slim, .NET 10
+self-contained, user `datasim`, SIGINT stop), Timebase stack and Postgres layout as rc.1.
+
+| Item | 3.0.0-rc.2 |
+| --- | --- |
+| 2.0 plants | Unchanged: engine `plant` (2.0 `EngineVersion` 4); golden outputs byte-identical |
+| 3.0 plants | Engine `design`, `DesignEngine.EngineVersion` 4 (unchanged). Snapshots of version 3 and 4 resume: rc.2 adds only optional fields (`Occurrence` on queued events and armed holds, `StoryOccurrence` on open failure records), absent fields read as a one-time story. The design key appends `recur` only for recurring stories, so keys of existing designs are unchanged |
+| Design format | `kind` `plant-design`, `schemaVersion` 1; new optional `recur` on stories, ranged event parameters in recurring stories, up to 12 stories when any recurs. Every rc.1 design loads unchanged |
+| Engine output | Unchanged at anchors on every tag's sample grid; at other anchors `signal()` now reads a tag's first sample before it has one, where rc.1 reported `design.formula.runtime` |
+| Postgres | No change from rc.1 (rc.1's additive columns and design tables, applied on first start when the writer owns the tables). A design-file build stores a file interview (`flowsim_interviews`, flavor `design`, needs `{"source": "file"}`) and its design versions in `flowsim_designs` |
+| New HTTP endpoints | `POST /api/design-files/validate`, `POST /api/design-files/preview`, `POST /api/design-files/integration-spec`, `POST /api/design-files`, `PUT /api/design-files/{name}`, `GET /api/design-files`, `GET /api/design-files/{name}`, `GET /api/design-files/{name}/stories`, `GET /api/design-files/{name}/integration-spec`. Bodies up to 2 MiB on these routes, 64 KiB elsewhere as before. `DELETE /api/plants/{name}` keeps its codes and answers. `GET /api/browse/{name}/tables/{table}/rows` also accepts the table name without the plant's prefix |
+| MCP | `/mcp`, Streamable HTTP, stateless; `ModelContextProtocol.AspNetCore` 2.4.0 (Apache-2.0) with `ModelContextProtocol`/`.Core` 2.4.0 and `Microsoft.Extensions.AI.Abstractions` 10.11.0 (MIT), notices in `third-party/` and in the image at `/opt/datasim/notices`. 16 tools ([plantsim-mcp.md](plantsim-mcp.md)). Origin checked on every method of `/mcp`; requests up to 2 MiB + 64 KiB |
+| Environment | New optional `FLOWSIM_READER_SECRET_HINT` (web container and CLI `plant connect-spec`): where Connect specs say the reader password is kept. Without it the specs use neutral wording instead of rc.1's `~/flow-data-simulator/config/postgres.env` |
+| Spec output | The Connect spec's password entry and the 2.0 demo guide template changed wording (no path); nothing else in the 2.0 or 3.0 specs changed |
+| Design-file preview | Findings gain an optional `code`; set only on the service's own minor finding `design.story.no_occurrence_in_backfill` |
+
+| Architecture | Evidence |
+| --- | --- |
+| linux-arm64 | Local image built on the Mac Mini (Apple Silicon, Docker Desktop) from `deployment/web/Dockerfile` at the version commit: see acceptance A23. Not run: the switch of `~/plant-simulator` waits for the owner. The Phase 3 code ran live on the Mini as `flow-data-simulator-web:3.0.0-rc.1-dev-40c4809` (test container on 8481, acceptance A19). The CI image comes after the owner approves the push. |
+| linux-x64 | CI build and smoke only, after the push. |
+
+## Release 3.0.0-rc.1 (prepared November 23, 2026; never pushed or tagged, superseded by rc.2)
 
 Candidate, not a release: AI-designed plants on a second engine, plus the changes held
 after 2.0.0-rc.3 (see release notes). Same base image (Debian 13 trixie-slim, .NET 10

@@ -1,4 +1,93 @@
-# industrial-data-sim 3.0.0-rc.1: release candidate (prepared, not yet tagged)
+# industrial-data-sim 3.0.0-rc.2: release candidate (prepared, not yet deployed, pushed or tagged)
+
+Candidate, not a release. Prepared December 18, 2026 on `feature/v3-design-files` in the Mac
+Mini's repository (`~/dev/plantsim`), on top of 3.0.0-rc.1 (which was never pushed or tagged; its
+notes follow below and still describe what rc.2 carries). The version commit is local: deploying
+the image to the Mini's `~/plant-simulator`, pushing, CI and the tag `v3.0.0-rc.2` each wait for
+the owner's approval. Scope and gates: [release-3.0.0-specification.md](release-3.0.0-specification.md)
+and [release-3.0.0-acceptance.md](release-3.0.0-acceptance.md); plan
+[12172026_design-files-mcp-evergreen-stories](12172026_design-files-mcp-evergreen-stories/plan.md).
+
+**Scope change (owner, December 17, 2026).** Plants are now designed as design files in a Claude
+session and handed to PlantSim through its MCP server. The rc.1 AI interview and design pipeline
+are still in the page, unchanged and dormant; their realism gates (rc.1 acceptance A9-A12) are no
+longer part of 3.0.0.
+
+## Design files and the MCP server
+
+- **Design files without the interview.** A plant design written in a Claude session can be
+  validated, previewed, built, updated in place and removed directly: `POST
+  /api/design-files/validate`, `/preview`, `/integration-spec`, `POST /api/design-files`,
+  `PUT /api/design-files/{name}` (with `confirm: true`), `GET /api/design-files[/{name}]`,
+  `GET /api/design-files/{name}/stories` and `/integration-spec`; up to 2 MiB per file. A built
+  file gets its own Dataset and tables and is a page plant like any other: listed on **Plants**,
+  browsed, stopped, started and removed there. The build goes through the same steps as the
+  page's **Approve plan**.
+- **An MCP server in the web container** at `/mcp` (Streamable HTTP; official MCP C# SDK 2.4.0).
+  16 tools: read the format reference and the example designs, validate, preview, build, update,
+  remove, start, stop, list and status, story moments, the integration spec, and bounded reads of
+  a plant's rows and tags. Connect Claude Code with
+  `claude mcp add --transport http plantsim http://jeffs-mac-mini.local:8480/mcp`. Guide:
+  [plantsim-mcp.md](plantsim-mcp.md).
+- **No login, LAN only**, like the page: `/mcp` answers only on `FLOWSIM_WEB_ALLOWED_HOSTS`,
+  refuses any request from a web page (`Origin` other than its own) and limits requests to
+  2 MiB + 64 KiB. `update_plant` and `remove_plant` do nothing without `confirm: true`.
+- **Story moments for demo preparation.** `story_moments` (and `GET …/stories`) lists the story
+  occurrences of the last days with the rows they wrote, the tags to trend and a trend window,
+  and the occurrences coming next.
+- **Integration spec.** `get_integration_spec` gives the exact Connect mapping spec and the Atlas
+  starter for a built plant or a file not built yet. PlantSim does not build Connect or Atlas
+  itself.
+
+## Evergreen stories
+
+- **Stories can recur.** A story with `recur` (`every`, optional `first`, a local `hours` and
+  `days` window, `spacing`) repeats for as long as the plant runs, at seeded random intervals,
+  with its events relative to each occurrence and ranged parameters drawn per occurrence. Every
+  story keeps getting recent examples, so a demo plant never needs re-anchoring. Up to 12
+  stories per design when any recurs. Stories that share an asset keep apart.
+- Deterministic like everything else: the same design and plant start give the same
+  occurrences, through restarts and resumes. The preview lists the occurrences and reports
+  `design.story.recur_stale` if a window or shared assets keep pushing a story too far.
+- One-time stories behave exactly as before. Existing 3.0 snapshots (version 3 and 4) still
+  resume; the engine version is unchanged.
+
+## Fixes
+
+- **A plant started at any time previews and runs cleanly.** A tag formula reading a slower tag
+  with `signal()` failed with "has no sample yet" for up to one period after a start that was not
+  on that tag's sample grid; it now reads that tag's first sample. Outputs at aligned anchors are
+  unchanged.
+- **Table names without the prefix.** `get_table_rows` and the browser's rows route accept a
+  table's name in the design (`change_requests`) as well as its physical name
+  (`myplant_change_requests`).
+- **The reader password location is configurable.** Connect specs no longer name
+  `~/flow-data-simulator/config/postgres.env`, which is not where every deployment keeps it. Set
+  `FLOWSIM_READER_SECRET_HINT` (for example to `` `~/plant-simulator/config/postgres.env`
+  (FLOWSIM_READER_PASSWORD) `` on the Mini); without it the specs say "the deployment's private
+  Postgres env file (FLOWSIM_READER_PASSWORD)". The password itself is never in a spec.
+- **Backfill warning.** The design-file preview reports a minor
+  `design.story.no_occurrence_in_backfill` finding when a recurring story may have no occurrence
+  in the plant's history when it is built (its `first` can fall after the anchor), so you can
+  lower `first` or lengthen the backfill before the demo.
+
+## Upgrading from 2.0 or 3.0.0-rc.1
+
+No database change beyond rc.1's additive registry and interview columns, which a 3.0 container
+adds on first start (see "Upgrading" under rc.1 below). Existing 2.0 plants keep the 2.0 engine
+and run unchanged (the 2.0 golden outputs are byte-identical); existing 3.0 plants resume from
+their snapshots. Back up the `flow_data_sim` database before switching the image, and stop the
+old container with SIGINT (`docker compose stop`).
+
+## Known limits
+
+- No authentication on the page, the API or `/mcp`: keep port 8480 on a trusted network.
+- PlantSim writes only its own Postgres and its own Datasets; it never builds Atlas or Connect.
+- The AI interview is unchanged from rc.1 and is not part of the release gates.
+- Not yet shown live on the rc.2 image: a plant staying current for several days (the pilot,
+  after deployment) and the upgrade of the Mini's deployment.
+
+# industrial-data-sim 3.0.0-rc.1: release candidate (prepared, never tagged; superseded by rc.2)
 
 Candidate, not a release. Prepared November 23, 2026 on `feature/v3-any-plant`: the
 version commit is local until the owner scores the three live AI-designed plants
