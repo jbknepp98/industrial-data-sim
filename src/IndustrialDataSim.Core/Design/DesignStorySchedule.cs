@@ -20,6 +20,14 @@ public sealed record DesignStoryOccurrence(string Story, int Number, DateTimeOff
 }
 
 /// <summary>
+/// A recurring story that may have no occurrence in a plant's history (<see cref="DesignStorySchedule.BackfillGaps"/>).
+/// <paramref name="FirstStartUtc"/> is its first occurrence's start when that is at or after the
+/// anchor (none in the history now); null when it is inside the history but <c>first</c>'s upper
+/// bound (<paramref name="FirstHigh"/>) is not below <paramref name="Backfill"/>.
+/// </summary>
+public sealed record DesignStoryBackfillGap(int Index, string Story, DateTimeOffset? FirstStartUtc, TimeSpan FirstHigh, TimeSpan Backfill);
+
+/// <summary>
 /// Where the occurrences of a design's recurring stories fall: a pure, deterministic
 /// function of the design (seed, stories, site time zone) and its start. Occurrences are
 /// placed in time order across all recurring stories (ties by declaration order), kept,
@@ -202,6 +210,28 @@ public sealed class DesignStorySchedule
             }
         }
         return issues;
+    }
+
+    /// <summary>
+    /// Recurring stories a plant built at the design's anchor may show no example of on day one:
+    /// either its first occurrence starts at or after the anchor (<see cref="DesignStoryBackfillGap.FirstStartUtc"/>
+    /// is set: no occurrence in the history at this anchor), or <c>first</c>'s upper bound is not
+    /// below the backfill, so a different seed, or a window that moves the start, can put it after
+    /// the anchor (found in the 2026-12-18 live run: <c>first</c> 2-10 days with a 7-day backfill).
+    /// Not an error: the story still occurs live. The design-file preview reports these as minor.
+    /// </summary>
+    public IReadOnlyList<DesignStoryBackfillGap> BackfillGaps()
+    {
+        var gaps = new List<DesignStoryBackfillGap>();
+        foreach (var state in recurring)
+        {
+            var first = Occurrence(state.Story.Id, 1);
+            bool noneAtAnchor = first.StartUtc >= design.AnchorUtc;
+            bool mayFallAfter = state.Recur.First.High >= design.Backfill;
+            if (noneAtAnchor || mayFallAfter)
+                gaps.Add(new DesignStoryBackfillGap(state.Index, state.Story.Id, noneAtAnchor ? first.StartUtc : null, state.Recur.First.High, design.Backfill));
+        }
+        return gaps;
     }
 
     private static string Invariant(FormattableString text) => FormattableString.Invariant(text);

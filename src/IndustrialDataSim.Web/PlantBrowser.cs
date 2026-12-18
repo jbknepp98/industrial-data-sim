@@ -182,23 +182,28 @@ public sealed partial class PlantBrowser(WebServices services, PlantHostingServi
     private static IEnumerable<PlantColumn> Columns(PlantTable table) => table.Columns.Concat(PlantSchema.StandardColumns);
 
     private static BrowseRefusal UnknownTable(string simulation, string table) =>
-        new(404, "browse.unknown_table", $"{simulation} has no table named {table}. Pick one from its table list.");
+        new(404, "browse.unknown_table", $"{simulation} has no table named {table}, with or without its prefix. Pick one from its table list.");
 
     /// <summary>
-    /// One page of a table's rows, newest first by default. <paramref name="pageSize"/> (1 to
-    /// <see cref="PageSize"/>) is smaller only for the MCP tool get_table_rows.
+    /// One page of a table's rows, newest first by default. <paramref name="table"/> is the
+    /// physical name (with the plant's prefix) or the plain name without it; the answer always
+    /// names the physical table. <paramref name="pageSize"/> (1 to <see cref="PageSize"/>) is
+    /// smaller only for the MCP tool get_table_rows.
     /// </summary>
     public object Rows(string simulation, string table, string? sort, string? dir, string? q, bool deleted, int page, int pageSize = PageSize)
     {
         var found = Registration(simulation);
         List<PlantColumn> columns;
         if (found.Engine == PlantEngines.Design)
-            columns = DesignColumns(found, table);
+            (table, columns) = DesignColumns(found, table);
         else
         {
             var (_, model) = Find(found);
-            var plantTable = PlantSchema.TablesFor(model).FirstOrDefault(t => PlantSchema.PhysicalName(model, t.Purpose) == table)
+            var tables = PlantSchema.TablesFor(model);
+            var plantTable = tables.FirstOrDefault(t => PlantSchema.PhysicalName(model, t.Purpose) == table)
+                ?? tables.FirstOrDefault(t => t.Purpose == table)
                 ?? throw UnknownTable(simulation, table);
+            table = PlantSchema.PhysicalName(model, plantTable.Purpose);
             columns = Columns(plantTable).ToList();
         }
 

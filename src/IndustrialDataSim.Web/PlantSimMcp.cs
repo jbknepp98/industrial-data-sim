@@ -249,11 +249,11 @@ public sealed class PlantSimMcp(WebServices services, PlantHostingService hostin
     // ---------------- data checks ----------------
 
     [McpServerTool(Name = "get_table_rows", ReadOnly = true, Idempotent = true), Description(
-        "Reads a built plant's newest rows of one table (by its physical name, such as myplant_work_orders), optionally only rows whose text columns contain q. " +
+        "Reads a built plant's newest rows of one table (by its physical name, such as myplant_work_orders, or its name in the design, such as work_orders), optionally only rows whose text columns contain q. " +
         "Leave table out to list the plant's tables with their columns and row counts.")]
     public CallToolResult GetTableRows(
         [Description("The plant's simulation name.")] string name,
-        [Description("The table's physical name. Leave it out to list the tables.")] string? table = null,
+        [Description("The table's physical name (myplant_work_orders) or its name in the design (work_orders). Leave it out to list the tables.")] string? table = null,
         [Description("Rows to return, newest first (1 to 50, default 20).")] int limit = DefaultTableRows,
         [Description("Only rows with a text column containing this (case is ignored; at most 100 characters).")] string? q = null) =>
         Run("get_table_rows", () =>

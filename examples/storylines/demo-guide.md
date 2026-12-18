@@ -16,8 +16,8 @@
 | History | from {StartUtc} to now, still running |
 | Historian Dataset | {Dataset} |
 
-Connect's read-only login is user `flowsim_reader`. The password is in
-`~/flow-data-simulator/config/postgres.env`.
+Connect's read-only login is user `flowsim_reader`. The password is
+`FLOWSIM_READER_PASSWORD` in the deployment's private Postgres env file.
 
 ## Storylines, in the order to show them
 

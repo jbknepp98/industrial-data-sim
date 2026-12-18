@@ -11,6 +11,8 @@
 //   FLOWSIM_STORYLINES         storyline folder, default ./storylines next to the program
 //   FLOWSIM_WEB_URLS           listen address, default http://127.0.0.1:8480
 //   FLOWSIM_WEB_ALLOWED_HOSTS  accepted Host names, default localhost;127.0.0.1;[::1]
+//   FLOWSIM_READER_SECRET_HINT where Connect specs say the reader password is kept (never the
+//                              password), default "the deployment's private Postgres env file"
 // Secrets are never logged or echoed.
 //
 // `flow-data-simulator-web healthcheck` asks the running page for /api/health
@@ -24,6 +26,11 @@ string? Setting(string key) => Environment.GetEnvironmentVariable(key) is { Leng
 if (args is ["healthcheck"]) return await WebHealthProbe.Run(Setting("FLOWSIM_WEB_URLS"), Console.Error);
 
 var log = new JsonLog(Console.Out);
+// The hint says where the reader password is kept; an unusable one is replaced by the neutral default
+// and reported once (the reason only, never the value, which might hold the secret).
+string? configuredHint = Setting(IndustrialDataSim.Core.Plant.ReaderSecretHint.Variable);
+if (configuredHint is not null && IndustrialDataSim.Core.Plant.ReaderSecretHint.Problem(configuredHint.Trim(), Setting("FLOWSIM_READER_PASSWORD")) is { } hintProblem)
+    log.Write("web.reader_hint_ignored", null, new { code = "web.reader_hint_ignored", message = $"FLOWSIM_READER_SECRET_HINT is not used because {hintProblem}. Connect specs say \"{IndustrialDataSim.Core.Plant.ReaderSecretHint.Default}\" instead; set it to one line that names where the password is kept, such as a file path." });
 string? connection = Setting("FLOWSIM_PG_CONNECTION");
 if (connection is null)
 {
@@ -73,7 +80,8 @@ var services = new WebServices
     HistorianReader = () => new HistorianClient(HistorianConnection.FromEnvironment()),
     Dataset = Setting("TIMEBASE_DATASET"),
     Log = log,
-    DemoGuideTemplate = template
+    DemoGuideTemplate = template,
+    ReaderSecretHint = IndustrialDataSim.Core.Plant.ReaderSecretHint.FromEnvironment()
 };
 var options = new WebOptions
 {

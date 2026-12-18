@@ -36,14 +36,20 @@ every request is refused with 421 `web.host_not_allowed`. On the same machine,
 4. **`preview_design`** — runs the plant offline from its history start to now plus `hours`
    (nothing is written) and reports findings with fixes, tables and row counts, tags out of
    range, KPIs against their bands, story occurrences and moments. Fix blocking findings and
-   preview again.
+   preview again. A minor `design.story.no_occurrence_in_backfill` finding names a recurring
+   story that may have no occurrence in the history when the plant is built: lower its
+   `recur.first` upper bound below the backfill, or lengthen the backfill (`backfillDays`), so
+   the demo has an example of every story on day one.
 5. **`build_plant`** — creates the plant's Dataset (named after `simulation`), its tables,
    backfills history and keeps it live. `plant_status` shows backfilling, then live.
 6. **`story_moments`** — for demo preparation: which story occurrences happened in the last
    days (rows written, tags to trend, time windows) and which are coming.
 7. **`get_integration_spec`** — the Connect mapping spec (tables, columns, keys, incremental
    queries, topics) and the Atlas starter (`spec.atlas`). Build Connect and Atlas from it with
-   the Connect and Atlas MCP servers and their skills.
+   the Connect and Atlas MCP servers and their skills. The spec never contains the reader
+   password; it says where the deployment keeps it (`FLOWSIM_READER_SECRET_HINT`, see
+   [deployment/web/README.md](../deployment/web/README.md)). Ask the user to type it into
+   Connect themselves.
 
 `get_table_rows` and `get_tag_values` read a built plant's data to check it without the page.
 
@@ -68,7 +74,7 @@ the Markdown spec, which are text. A design file is passed as the JSON object (`
 | `start_plant`, `stop_plant` | `name` | Start or stop hosting (kept across restarts); nothing is deleted |
 | `story_moments` | `name`, `pastDays` (0-30, default 7), `aheadDays` (0-30, default 3) | Past and upcoming story occurrences (as `GET /api/design-files/{name}/stories`) |
 | `get_integration_spec` | `name` or `design`, `format` (`json` or `markdown`) | The Connect spec with the Atlas starter, for a built plant or a file not built yet |
-| `get_table_rows` | `name`, `table?`, `limit` (1-50, default 20), `q?` | The newest rows of a table (physical name), optionally only rows whose text contains `q`; without `table`, the tables with columns and row counts |
+| `get_table_rows` | `name`, `table?`, `limit` (1-50, default 20), `q?` | The newest rows of a table (physical name such as `myplant_work_orders`, or its name in the design such as `work_orders`), optionally only rows whose text contains `q`; without `table`, the tables with columns and row counts |
 | `get_tag_values` | `name`, `tags?` (1-4 full names), `hours` (1-744, default 1) | The tags' values from the plant's Dataset, at most 200 points each (a number tag keeps the low and high of each slice); without `tags`, the plant's tags by area and asset |
 
 Tool annotations: the reading tools are marked read-only; `update_plant` and `remove_plant` are

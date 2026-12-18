@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using IndustrialDataSim.Core.Design;
+using IndustrialDataSim.Core.Plant;
 using IndustrialDataSim.Interview;
 using IndustrialDataSim.Runtime;
 using IndustrialDataSim.Web;
@@ -47,7 +48,7 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
     /// <paramref name="clock"/> fixes "now" for the offline tests so their results do not depend on
     /// the day the suite runs. Hosted plants use the real clock.
     /// </summary>
-    private static async Task<Harness> Start(string connection = NoDatabase, bool hostPlants = false, IWebPlantRegistry? registry = null, DateTimeOffset? clock = null)
+    private static async Task<Harness> Start(string connection = NoDatabase, bool hostPlants = false, IWebPlantRegistry? registry = null, DateTimeOffset? clock = null, string? readerSecretHint = null)
     {
         var (library, errors) = InterviewLibrary.Load(StorylineFolder);
         Assert.True(library is not null, JsonSerializer.Serialize(errors));
@@ -67,7 +68,8 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
             Log = new JsonLog(TextWriter.Synchronized(new StringWriter())),
             DemoGuideTemplate = File.ReadAllText(Path.Combine(StorylineFolder, "demo-guide.md")),
             HostingOptions = new PlantHostingOptions { FirstBackoff = TimeSpan.FromMilliseconds(200), ElsewhereRecheck = TimeSpan.FromMilliseconds(300) },
-            Clock = clock is { } fixedNow ? () => fixedNow : () => DateTimeOffset.UtcNow
+            Clock = clock is { } fixedNow ? () => fixedNow : () => DateTimeOffset.UtcNow,
+            ReaderSecretHint = ReaderSecretHint.Resolve(readerSecretHint)
         };
         var app = WebApp.Build(new WebOptions { Urls = "http://127.0.0.1:0", CheckGageAtStartup = false, HostPlants = hostPlants }, services);
         await app.StartAsync();
@@ -176,6 +178,37 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal((HttpStatusCode.UnprocessableEntity, "design_file.invalid"), await Refusal(invalid));
     }
 
+    [Fact]
+    public async Task PreviewWarnsAboutARecurringStoryWithNoOccurrenceInTheBackfill()
+    {
+        // The 2026-12-18 live run: gen_start (first 2-10 d) with a 7-day backfill had no
+        // occurrence when the plant was built, and nothing said so.
+        await using var web = await Start(clock: OddNow);
+        var shortHistory = Design();
+        shortHistory["backfill"] = "7d";
+        var preview = await Read(await web.Http.PostAsync("/api/design-files/preview", JsonBody(new { design = shortHistory, hours = 1 })));
+        var gaps = preview["findings"]!.AsArray().OfType<JsonObject>()
+            .Where(f => f["code"]?.GetValue<string>() == "design.story.no_occurrence_in_backfill").ToList();
+        var genStart = Assert.Single(gaps, f => f["path"]!.GetValue<string>() == "$.stories[2].recur.first");
+        Assert.Equal(("minor", "stories"), (genStart["severity"]!.GetValue<string>(), genStart["section"]!.GetValue<string>()));
+        Assert.Contains("gen_start", genStart["problem"]!.GetValue<string>());
+        Assert.Contains("7d", genStart["fix"]!.GetValue<string>());
+        // Only the stories whose first can pass 7 days are named (crah3_fan 1-5 d and row_c_warm 0-4 d fit), and nothing blocks.
+        Assert.All(gaps, f => Assert.Equal("$.stories[2].recur.first", f["path"]!.GetValue<string>()));
+        Assert.True(preview["blockingFindings"]!.GetValue<int>() == 0, preview["findings"]!.ToJsonString());
+
+        // The schedule says whether the first occurrence falls after the anchor at this seed.
+        var design = DesignLoader.Load(shortHistory.ToJsonString(), OddNow).Design!;
+        var gap = Assert.Single(DesignStorySchedule.For(design).BackfillGaps());
+        var first = DesignStorySchedule.For(design).Occurrence("gen_start", 1);
+        Assert.Equal(first.StartUtc >= design.AnchorUtc ? first.StartUtc : null, gap.FirstStartUtc);
+        Assert.Equal((TimeSpan.FromDays(10), TimeSpan.FromDays(7)), (gap.FirstHigh, gap.Backfill));
+
+        // With the fixture's own 30-day backfill every story has an occurrence on day one.
+        var full = await Read(await web.Http.PostAsync("/api/design-files/preview", JsonBody(new { design = Design(), hours = 1 })));
+        Assert.DoesNotContain(full["findings"]!.AsArray(), f => f!["code"]?.GetValue<string>() == "design.story.no_occurrence_in_backfill");
+    }
+
     // ---------------- build, update and remove: what is refused before any change ----------------
 
     [Fact]
@@ -223,6 +256,20 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Contains(spec["atlasStarter"]!["instances"]!.AsArray(), i => i!["type"]!.GetValue<string>() == "Site");
         Assert.Contains("Connect mapping spec", spec["markdown"]!.GetValue<string>());
         Assert.Empty(web.Datasets.Current);
+        // Without FLOWSIM_READER_SECRET_HINT the spec names no deployment path (found live on the Mini, 2026-12-18).
+        Assert.Contains(ReaderSecretHint.Default, spec["spec"]!["database"]!["password"]!.GetValue<string>());
+        Assert.Contains($"| Password | In {ReaderSecretHint.Default}.", spec["markdown"]!.GetValue<string>());
+        Assert.DoesNotContain("flow-data-simulator/config", spec.ToJsonString());
+    }
+
+    [Fact]
+    public async Task TheIntegrationSpecSaysWhereTheReaderPasswordIsKeptAsConfigured()
+    {
+        const string hint = "`~/plant-simulator/config/postgres.env` (FLOWSIM_READER_PASSWORD) on the demo host";
+        await using var web = await Start(readerSecretHint: hint);
+        var spec = await Read(await web.Http.PostAsync("/api/design-files/integration-spec", JsonBody(new { design = Design() })));
+        Assert.Equal($"See {hint}. Never copy the password into specs or tickets.", spec["spec"]!["database"]!["password"]!.GetValue<string>());
+        Assert.Contains($"| Password | In {hint}. Never paste it into specs or tickets. |", spec["markdown"]!.GetValue<string>());
     }
 
     [Fact]
@@ -323,6 +370,14 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.NotEmpty(stories["upcoming"]!.AsArray());
             var spec = await Read(await web.Http.GetAsync($"/api/design-files/{name}/integration-spec"));
             Assert.Equal((name, true), (spec["dataset"]!.GetValue<string>(), spec["built"]!.GetValue<bool>()));
+
+            // Rows by the physical name and by the design's plain name are the same table (found live, 2026-12-18).
+            string physical = name.ToLowerInvariant() + "_change_requests";
+            var byPhysical = await Read(await web.Http.GetAsync($"/api/browse/{name}/tables/{physical}/rows"));
+            var byPlain = await Read(await web.Http.GetAsync($"/api/browse/{name}/tables/change_requests/rows"));
+            Assert.Equal((physical, physical), (byPhysical["table"]!.GetValue<string>(), byPlain["table"]!.GetValue<string>()));
+            Assert.Equal(byPhysical["total"]!.GetValue<long>(), byPlain["total"]!.GetValue<long>());
+            Assert.Equal((HttpStatusCode.NotFound, "browse.unknown_table"), await Refusal(await web.Http.GetAsync($"/api/browse/{name}/tables/no_such_table/rows")));
 
             // Update: the same design is refused; a changed one needs confirm and rebuilds in place.
             var same = Design(name);

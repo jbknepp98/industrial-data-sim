@@ -51,6 +51,11 @@ public sealed class WebServices
     public InterviewOptions? InterviewOptions { get; init; }
     public PlantHostingOptions? HostingOptions { get; init; }
     public Func<DateTimeOffset> Clock { get; init; } = () => DateTimeOffset.UtcNow;
+    /// <summary>
+    /// Where Connect specs say the reader password is kept (FLOWSIM_READER_SECRET_HINT,
+    /// resolved by <see cref="IndustrialDataSim.Core.Plant.ReaderSecretHint"/>). Never the password itself.
+    /// </summary>
+    public string ReaderSecretHint { get; init; } = IndustrialDataSim.Core.Plant.ReaderSecretHint.Default;
     public InterviewGate Gate { get; } = new();
 
     private DesignInsights? insights;

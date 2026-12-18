@@ -216,8 +216,12 @@ public static partial class DesignConnectSpec
     /// <summary>A sensor's parent in the Atlas starter: its asset, else the site.</summary>
     public static string SensorParent(PlantDesign design, DesignSignal signal) => signal.Asset ?? design.Simulation;
 
-    /// <summary>The spec as JSON (the downloadable connect-spec and the Atlas starter).</summary>
-    public static object Json(PlantDesign design, string? dataset)
+    /// <summary>
+    /// The spec as JSON (the downloadable connect-spec and the Atlas starter).
+    /// <paramref name="readerSecretHint"/> says where the reader password is kept
+    /// (<see cref="ReaderSecretHint"/>; null: its neutral default).
+    /// </summary>
+    public static object Json(PlantDesign design, string? dataset, string? readerSecretHint = null)
     {
         var tables = Tables(design);
         return new
@@ -228,7 +232,7 @@ public static partial class DesignConnectSpec
             database = new
             {
                 host = "flow-data-sim-pg", port = 5432, database = "flow_data_sim", user = "flowsim_reader",
-                password = "See ~/flow-data-simulator/config/postgres.env (FLOWSIM_READER_PASSWORD). Never copy it into specs or tickets."
+                password = ReaderSecretHint.JsonEntry(readerSecretHint)
             },
             watermark = "row_version (bigint, strictly increasing across inserts and updates of every simulation table)",
             tables = tables.Select(t => new
@@ -265,7 +269,7 @@ public static partial class DesignConnectSpec
     }
 
     /// <summary>The spec as Markdown, for people: settings, polling rules, every table with its columns, references and query.</summary>
-    public static string Markdown(PlantDesign design)
+    public static string Markdown(PlantDesign design, string? readerSecretHint = null)
     {
         var tables = Tables(design);
         var text = new StringBuilder();
@@ -275,7 +279,7 @@ public static partial class DesignConnectSpec
         text.AppendLine("| Host | `flow-data-sim-pg` (Timebase Docker network) |");
         text.AppendLine("| Database | `flow_data_sim` |");
         text.AppendLine("| User | `flowsim_reader` (read-only) |");
-        text.AppendLine("| Password | In `~/flow-data-simulator/config/postgres.env` (`FLOWSIM_READER_PASSWORD`). Never paste it into specs or tickets. |");
+        text.AppendLine(ReaderSecretHint.MarkdownRow(readerSecretHint));
         text.AppendLine($"| Tables | {tables.Count} ({tables.Count(t => t.Core)} core, {tables.Count(t => !t.Core)} designed for this plant), all named `{design.TablePrefix}<name>` |").AppendLine();
         text.AppendLine("## Polling rules").AppendLine();
         text.AppendLine("- **Watermark:** `row_version` is a bigint from one shared sequence, stamped on every insert and update. Poll `WHERE row_version > @watermark ORDER BY row_version`.");

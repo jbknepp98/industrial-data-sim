@@ -187,7 +187,12 @@ public partial class WebTests
             Assert.Equal(total - 1, (await Get(web.Http, url))["total"]!.GetValue<long>());
             Assert.Equal(total, (await Get(web.Http, url + "?deleted=true"))["total"]!.GetValue<long>());
 
+            // The plain name (without the plant's prefix) reads the same table and answers with the physical name.
+            var plain = await Get(web.Http, $"/api/browse/{name}/tables/{largest.Table.Purpose}/rows");
+            Assert.Equal((tickets, total - 1), (plain["table"]!.GetValue<string>(), plain["total"]!.GetValue<long>()));
+
             // Refusals.
+            Assert.Equal("browse.unknown_table", (await Refusal(web.Http, $"/api/browse/{name}/tables/no_such_table/rows")).Code);
             var otherTable = await Refusal(web.Http, $"/api/browse/{name}/tables/{other.ToLowerInvariant()}_lines/rows");
             Assert.Equal((HttpStatusCode.NotFound, "browse.unknown_table"), (otherTable.Status, otherTable.Code));
             var sleep = await Refusal(web.Http, url + "?sort=pg_sleep");

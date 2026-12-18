@@ -166,12 +166,17 @@ public sealed partial class PlantBrowser
         }).ToList();
     }
 
-    /// <summary>A design table's columns (standard columns last), for paging its rows.</summary>
-    private List<PlantColumn> DesignColumns(PlantRegistration registration, string table)
+    /// <summary>
+    /// A design table's physical name and columns (standard columns last), for paging its rows.
+    /// <paramref name="table"/> is the physical name (<c>prefix_change_requests</c>) or the plain
+    /// name the design uses (<c>change_requests</c>); the physical name is tried first.
+    /// </summary>
+    private (string Name, List<PlantColumn> Columns) DesignColumns(PlantRegistration registration, string table)
     {
-        var found = DesignConnectSpec.Tables(LoadDesign(registration)).FirstOrDefault(t => t.Name == table)
+        var tables = DesignConnectSpec.Tables(LoadDesign(registration));
+        var found = tables.FirstOrDefault(t => t.Name == table) ?? tables.FirstOrDefault(t => t.Purpose == table)
             ?? throw UnknownTable(registration.Simulation, table);
-        return found.Columns.Select(c => new PlantColumn(c.Name, c.Type, c.Nullable)).ToList();
+        return (found.Name, found.Columns.Select(c => new PlantColumn(c.Name, c.Type, c.Nullable)).ToList());
     }
 
     /// <summary>What the trend picker and chips show for a design tag: its name, with the unit for numbers.</summary>

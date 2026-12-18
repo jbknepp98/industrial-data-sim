@@ -97,7 +97,17 @@ Edit `web.env`:
 - `TIMEBASE_PULSE_URL` and `TIMEBASE_BASE_URL`, the Pulse and Historian
   addresses on the stack network (`https://pulse:4542`,
   `https://historian:4512` for the default compose service names);
-- `FLOWSIM_PG_CONNECTION`, the `flowsim_writer` connection string.
+- `FLOWSIM_PG_CONNECTION`, the `flowsim_writer` connection string;
+- optional, `FLOWSIM_READER_SECRET_HINT`: where the Connect specs (downloads, the
+  design-file integration spec, the MCP tool `get_integration_spec`) tell people to find the
+  `flowsim_reader` password, for example
+  ``FLOWSIM_READER_SECRET_HINT=`~/plant-simulator/config/postgres.env` (FLOWSIM_READER_PASSWORD)``.
+  It says where the password is kept, never the password itself. Without it the specs say
+  "the deployment's private Postgres env file (FLOWSIM_READER_PASSWORD)". A value longer than
+  200 characters, with a line break or `|`, or containing the reader password (when the
+  container has `FLOWSIM_READER_PASSWORD`) is not used: the container logs
+  `web.reader_hint_ignored` with the reason and the specs keep the default wording. The CLI's
+  `plant connect-spec` reads the same variable.
 
 **No `flow_data_sim` database yet?** Also create `postgres.env` from
 `postgres.env.example` (pick three passwords; the writer password goes into
@@ -286,6 +296,7 @@ workflow and safety: [plantsim-mcp.md](../../docs/plantsim-mcp.md).
 | `gage.throttled`, `gage.blocked` | The client's policy is Throttle or Block: use Soft (step 2) |
 | `gage.pulse_unreachable` | `TIMEBASE_PULSE_URL`, the network name or the CA file is wrong |
 | `web.database_unconfigured`, database not `ok` in `/api/health` | `FLOWSIM_PG_CONNECTION` is missing or wrong, or `flow-data-sim-pg` is not on the same network |
+| `web.reader_hint_ignored` at start | `FLOWSIM_READER_SECRET_HINT` is too long, has a line break or `|`, or contains the reader password: set it to one line naming where the password is kept |
 | Page answers 421 | Open it as `http://localhost:8480`, or add the host name to `FLOWSIM_WEB_ALLOWED_HOSTS` |
 | `design_file.invalid` | The design file does not validate: fix each issue in `errors` at its path, validate again, then retry |
 | `design_file.plant_exists`, `design_file.dataset_exists` | A plant or Dataset already has the file's simulation name: update the plant (`PUT /api/design-files/{name}` with `confirm: true`) or rename the simulation |

@@ -347,8 +347,8 @@ public static partial class CliApplication
         try
         {
             Directory.CreateDirectory(args[3]);
-            File.WriteAllText(Path.Combine(args[3], "connect-spec.md"), PlantConnectSpec.Markdown(loaded.Model!));
-            File.WriteAllText(Path.Combine(args[3], "connect-spec.json"), JsonSerializer.Serialize(PlantConnectSpec.Json(loaded.Model!), new JsonSerializerOptions(JsonOptions) { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(args[3], "connect-spec.md"), PlantConnectSpec.Markdown(loaded.Model!, ReaderSecretHint.FromEnvironment()));
+            File.WriteAllText(Path.Combine(args[3], "connect-spec.json"), JsonSerializer.Serialize(PlantConnectSpec.Json(loaded.Model!, ReaderSecretHint.FromEnvironment()), new JsonSerializerOptions(JsonOptions) { WriteIndented = true }));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

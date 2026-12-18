@@ -823,11 +823,11 @@ public static partial class WebApp
         // Each download serves either engine: a 2.0 plant from its model as before, a 3.0
         // plant from its design (DesignConnectSpec, DemoGuide.Design.cs).
         app.MapGet("/api/plants/{name}/connect-spec", (string name, string? format) => Download(services, name, model => format == "json"
-            ? Results.Text(JsonSerializer.Serialize(PlantConnectSpec.Json(model), new JsonSerializerOptions(Json) { WriteIndented = true }), "application/json")
-            : Results.Text(PlantConnectSpec.Markdown(model), "text/markdown; charset=utf-8"),
+            ? Results.Text(JsonSerializer.Serialize(PlantConnectSpec.Json(model, services.ReaderSecretHint), new JsonSerializerOptions(Json) { WriteIndented = true }), "application/json")
+            : Results.Text(PlantConnectSpec.Markdown(model, services.ReaderSecretHint), "text/markdown; charset=utf-8"),
             (_, design) => format == "json"
-                ? Results.Text(JsonSerializer.Serialize(DesignConnectSpec.Json(design, services.Registry.Find(name)?.Dataset ?? services.Dataset), new JsonSerializerOptions(Json) { WriteIndented = true }), "application/json")
-                : Results.Text(DesignConnectSpec.Markdown(design), "text/markdown; charset=utf-8")));
+                ? Results.Text(JsonSerializer.Serialize(DesignConnectSpec.Json(design, services.Registry.Find(name)?.Dataset ?? services.Dataset, services.ReaderSecretHint), new JsonSerializerOptions(Json) { WriteIndented = true }), "application/json")
+                : Results.Text(DesignConnectSpec.Markdown(design, services.ReaderSecretHint), "text/markdown; charset=utf-8")));
 
         app.MapGet("/api/plants/{name}/atlas-starter", (string name) => Download(services, name, model =>
         {

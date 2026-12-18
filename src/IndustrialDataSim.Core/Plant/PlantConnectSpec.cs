@@ -39,7 +39,8 @@ public static class PlantConnectSpec
         ("deviations", "batch_id", "batches"), ("deviations", "qa_approver_id", "employees")
     ];
 
-    public static object Json(PlantModel model)
+    /// <summary>The spec as JSON. <paramref name="readerSecretHint"/>: where the reader password is kept (<see cref="ReaderSecretHint"/>; null: its neutral default).</summary>
+    public static object Json(PlantModel model, string? readerSecretHint = null)
     {
         var tables = PlantSchema.TablesFor(model);
         var purposes = tables.Select(t => t.Purpose).ToHashSet();
@@ -47,7 +48,7 @@ public static class PlantConnectSpec
         {
             simulation = model.Simulation,
             database = new { host = "flow-data-sim-pg", port = 5432, database = "flow_data_sim", user = "flowsim_reader",
-                password = "See ~/flow-data-simulator/config/postgres.env (FLOWSIM_READER_PASSWORD). Never copy it into specs or tickets." },
+                password = ReaderSecretHint.JsonEntry(readerSecretHint) },
             watermark = "row_version (bigint, strictly increasing across inserts and updates of every simulation table)",
             tables = tables.Select(t => new
             {
@@ -128,7 +129,8 @@ public static class PlantConnectSpec
         };
     }
 
-    public static string Markdown(PlantModel model)
+    /// <summary>The spec as Markdown. <paramref name="readerSecretHint"/> as for <see cref="Json"/>.</summary>
+    public static string Markdown(PlantModel model, string? readerSecretHint = null)
     {
         var text = new StringBuilder();
         var tables = PlantSchema.TablesFor(model);
@@ -139,7 +141,7 @@ public static class PlantConnectSpec
         text.AppendLine("| Host | `flow-data-sim-pg` (Timebase Docker network), or `127.0.0.1:5435` from the Mac |");
         text.AppendLine("| Database | `flow_data_sim` |");
         text.AppendLine("| User | `flowsim_reader` (read-only) |");
-        text.AppendLine("| Password | In `~/flow-data-simulator/config/postgres.env` (`FLOWSIM_READER_PASSWORD`). Never paste it into specs or tickets. |");
+        text.AppendLine(ReaderSecretHint.MarkdownRow(readerSecretHint));
         text.AppendLine($"| Tables | {tables.Count}, all named `{model.TablePrefix}<purpose>` |").AppendLine();
         text.AppendLine("## Polling rules").AppendLine();
         text.AppendLine("- **Watermark:** `row_version` is a bigint from one shared sequence, stamped on every insert and update. Poll `WHERE row_version > @watermark ORDER BY row_version`.");

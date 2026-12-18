@@ -25,8 +25,12 @@ public sealed class DesignFileRefusal(int status, string code, string message, I
 public sealed record DesignFileValidation(bool Valid, DateTimeOffset AnchorUtc, string? Simulation, string? TablePrefix, string? Industry,
     int Tables, int Tags, int Stories, int RecurringStories, IReadOnlyList<ValidationError> Issues, int IssuesOmitted);
 
-/// <summary>A finding a Claude session can act on: where (a design path when known), what is wrong and how to fix it.</summary>
-public sealed record DesignFileFinding(string Severity, string Section, string? Path, string Problem, string Fix);
+/// <summary>
+/// A finding a Claude session can act on: where (a design path when known), what is wrong and how to fix it.
+/// <see cref="Code"/> is set only on findings the design-file service adds itself
+/// (<c>design.story.no_occurrence_in_backfill</c>); the engine's findings carry none.
+/// </summary>
+public sealed record DesignFileFinding(string Severity, string Section, string? Path, string Problem, string Fix, string? Code = null);
 
 /// <summary>A table in the preview, by its physical name.</summary>
 public sealed record DesignFileTable(string Name, bool Core, int Rows, int Inserts, int Updates);
@@ -183,7 +187,9 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
         var design = LoadOrRefuse(Canonical(RequireDesign(designJson)), anchor);
         var run = DesignEngine.Run(design, anchor.AddHours(hours));
         var report = DesignPreview.Build(run);
-        var findings = DesignReview.EngineFindings(design, report);
+        var findings = DesignReview.EngineFindings(design, report)
+            .Select(f => new DesignFileFinding(f.Severity, f.Section, f.Path, f.Problem, f.Fix)).ToList();
+        findings.AddRange(BackfillFindings(design));
         var kpis = report.Kpis.Select(k =>
         {
             var declared = design.Kpis.FirstOrDefault(d => d.Id == k.Id);
@@ -196,8 +202,8 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
         var moments = report.Moments;
         return new DesignFilePreview(
             design.Simulation, design.Site.Name, design.Site.Industry, anchor, run.StartUtc, run.EndUtc, hours,
-            findings.Count(f => f.IsBlocking),
-            findings.Take(MaxListedFindings).Select(f => new DesignFileFinding(f.Severity, f.Section, f.Path, f.Problem, f.Fix)).ToList(),
+            findings.Count(f => f.Severity == DesignFinding.Blocking),
+            findings.Take(MaxListedFindings).ToList(),
             report.Tables.Select(t => new DesignFileTable(design.TablePrefix + t.Name, t.Core, t.Rows, t.Inserts, t.Updates)).ToList(),
             report.Tags.Count,
             report.OutOfRange.Select(t => new DesignFileTagOutOfRange(t.Tag, t.Unit, t.RangeMinimum, t.RangeMaximum, Round(t.RawMinimum), Round(t.RawMaximum), t.OutOfRange, t.Checked)).ToList(),
@@ -211,6 +217,27 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
             Math.Max(0, moments.Count - MaxListedMoments),
             report.Issues.Take(MaxListedRuntimeIssues).ToList(),
             Math.Max(0, report.Issues.Count - MaxListedRuntimeIssues));
+    }
+
+    /// <summary>
+    /// Minor findings for recurring stories that may have no occurrence in the plant's history
+    /// (<see cref="DesignStorySchedule.BackfillGaps"/>), so a demo built from the file has an example
+    /// of every story on day one. Not blocking: the story still occurs once the plant is live.
+    /// </summary>
+    private static IEnumerable<DesignFileFinding> BackfillFindings(PlantDesign design)
+    {
+        static string Days(TimeSpan span) => span.TotalHours % 24 == 0
+            ? FormattableString.Invariant($"{span.TotalDays:0}d")
+            : FormattableString.Invariant($"{span.TotalHours:0.#}h");
+        foreach (var gap in DesignStorySchedule.For(design).BackfillGaps())
+        {
+            string problem = gap.FirstStartUtc is { } start
+                ? FormattableString.Invariant($"Story {gap.Story} has no occurrence in the {Days(gap.Backfill)} of history: its first occurrence starts {start:yyyy-MM-dd HH:mm} UTC, after the plant is built, so a demo built now has no example of it yet.")
+                : FormattableString.Invariant($"Story {gap.Story} can start its first occurrence after the plant is built: recur.first goes up to {Days(gap.FirstHigh)}, not below the {Days(gap.Backfill)} of history. At this seed and anchor it falls inside the history, but another seed or a window that moves it can leave the demo without an example on day one.");
+            yield return new DesignFileFinding(DesignFinding.Minor, "stories", FormattableString.Invariant($"$.stories[{gap.Index}].recur.first"), problem,
+                FormattableString.Invariant($"Lower recur.first's upper bound below the backfill ({Days(gap.Backfill)}), or lengthen backfill (or backfillDays when building) past {Days(gap.FirstHigh)}, so every story has an occurrence on day one."),
+                "design.story.no_occurrence_in_backfill");
+        }
     }
 
     // ---------------- build, update, remove ----------------
@@ -538,10 +565,10 @@ public sealed class DesignFileService(WebServices services, PlantHostingService 
         return Spec(design, services.Datasets is null ? services.Dataset : design.Simulation, built: false);
     }
 
-    private static DesignIntegrationSpec Spec(PlantDesign design, string? dataset, bool built)
+    private DesignIntegrationSpec Spec(PlantDesign design, string? dataset, bool built)
     {
-        var spec = JsonSerializer.SerializeToNode(DesignConnectSpec.Json(design, dataset), WebApp.Json)!;
-        return new DesignIntegrationSpec(design.Simulation, dataset, built, spec, spec["atlas"]?.DeepClone(), DesignConnectSpec.Markdown(design));
+        var spec = JsonSerializer.SerializeToNode(DesignConnectSpec.Json(design, dataset, services.ReaderSecretHint), WebApp.Json)!;
+        return new DesignIntegrationSpec(design.Simulation, dataset, built, spec, spec["atlas"]?.DeepClone(), DesignConnectSpec.Markdown(design, services.ReaderSecretHint));
     }
 
     /// <summary>Every page plant with its hosting state, newest data first by name order.</summary>
