@@ -2075,7 +2075,9 @@ a resumed plant publishes exactly what a straight run would.
 - **Grid**: a tag samples at whole multiples of its `sample` since 0001-01-01 UTC (a 1h
   tag on the hour), from the plant start; other instants give no sample.
   `signal("other")` in a tag formula reads the other tag's last sample at or before the
-  instant.
+  instant, and its first sample before it has one (a plant starts at anchor minus
+  backfill, rarely on every grid; without this a 1-minute tag reading a 5-minute tag
+  failed for the first minutes of a plant built at an odd time).
 - **Value**: formula, plus each symptom of a failure whose warning is above 0, plus the
   story effects on the tag (shift, hidden cause, red herring), plus the `noise` field
   (stateless, keyed by tag and sample time), then the tag's type (integers rounded),

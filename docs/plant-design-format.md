@@ -388,7 +388,9 @@ instant's day: a `sumLast` window is always complete, `previous(x)` is x at the
 previous sample, and a value held with `previous(signal(...))` holds for at least a
 day (then falls back to its initial value; a steel tap temperature is redrawn every
 heat). `signal("other")` in a tag formula reads the other tag's last sample at or
-before the instant. In `op.*`, a continuous run reports progress 0 and no amounts.
+before the instant; before the other tag's first sample (the first minutes of a plant
+whose start is not on that tag's grid) it reads that first sample, so a design runs the
+same way whatever time it is built at. In `op.*`, a continuous run reports progress 0 and no amounts.
 
 ## Quality
 

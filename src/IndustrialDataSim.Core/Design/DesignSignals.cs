@@ -183,12 +183,20 @@ internal sealed class SignalEngine
         finally { depth--; }
     }
 
-    /// <summary>A tag's value at its last sample at or before an instant, as a formula value.</summary>
+    /// <summary>
+    /// A tag's value at its last sample at or before an instant, as a formula value. Before
+    /// the tag's first sample it is the first sample: a plant starts at anchor minus backfill,
+    /// which is rarely on every tag's grid, so a 1-minute tag reading a 5-minute tag would
+    /// otherwise fail for the first minutes of any plant built at an odd time (and a design
+    /// that previews cleanly at one anchor would fail at another). The first sample is at most
+    /// one sample period after the plant start and is itself a pure function of its instant,
+    /// so every tag has a value from the plant start on, whatever the anchor. Only signal
+    /// formulas call this; rules and checks read strictly earlier samples (<see cref="ReadBefore"/>).
+    /// </summary>
     public FormulaValue ReadAtOrBefore(string name, long ticks)
     {
         var tag = tags[name];
-        long grid = ticks / tag.Step * tag.Step;
-        if (grid < tag.FirstGrid) return FormulaValue.Fail($"Signal {name} has no sample yet.");
+        long grid = Math.Max(ticks / tag.Step * tag.Step, tag.FirstGrid);
         return AsFormula(Published(name, grid), name);
     }
 

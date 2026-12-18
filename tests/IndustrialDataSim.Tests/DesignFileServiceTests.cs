@@ -26,6 +26,7 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
     private static string? Connection => Environment.GetEnvironmentVariable("FLOWSIM_TEST_PG");
     private const string NoDatabase = "Host=127.0.0.1;Port=1;Database=none;Username=none;Password=none;Timeout=1";
     private const string Fixture = "recurring-stories-demo";
+    private static readonly DateTimeOffset OddNow = new(2026, 12, 17, 14, 23, 47, TimeSpan.Zero);
 
     private sealed class Harness : IAsyncDisposable
     {
@@ -43,8 +44,8 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     /// <summary>
-    /// <paramref name="clock"/> fixes "now" for the offline tests, so the preview runs exactly the
-    /// fixture's checked window (anchor 2026-11-23 12:00 UTC). Hosted plants use the real clock.
+    /// <paramref name="clock"/> fixes "now" for the offline tests so their results do not depend on
+    /// the day the suite runs. Hosted plants use the real clock.
     /// </summary>
     private static async Task<Harness> Start(string connection = NoDatabase, bool hostPlants = false, IWebPlantRegistry? registry = null, DateTimeOffset? clock = null)
     {
@@ -138,7 +139,9 @@ public class DesignFileServiceTests(Xunit.Abstractions.ITestOutputHelper output)
     [Fact]
     public async Task PreviewRunsTheDesignAndReportsFindingsTablesAndTheScheduleWithoutWriting()
     {
-        await using var web = await Start(clock: DesignFixtures.Anchor);
+        // An odd "now" (not on the fixture's 12:00 anchor nor any tag's sample grid): a file
+        // must preview cleanly whatever time it is built at (DesignAnchorTests covers more anchors).
+        await using var web = await Start(clock: OddNow);
         var response = await web.Http.PostAsync("/api/design-files/preview", JsonBody(new { design = Design(), hours = 24 }));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var preview = await Read(response);
