@@ -243,8 +243,6 @@ internal sealed partial class DesignSimulation
             string code = storyId + "." + storyEvent.Id;
             DateTimeOffset? happened = at;
             var rows = new List<DesignMomentRow>();
-            var tags = new List<string>();
-            var failure = StoryFailureMode(storyEvent.Target);
             switch (storyEvent.Kind)
             {
                 case StoryEventKind.Fail:
@@ -269,36 +267,14 @@ internal sealed partial class DesignSimulation
             rows.AddRange(ruleWrites.Where(w => w.EventKind == "story" && w.EventTarget == storyId && w.EventDetail == storyEvent.Id && w.Utc == at)
                 .Select(w => new DesignMomentRow(w.Table, w.Key)));
 
-            if (design.Signals.Any(s => s.Tag == storyEvent.Target)) tags.Add(storyEvent.Target);
-            if (failure is not null && storyEvent.Kind is StoryEventKind.Fail or StoryEventKind.Degrade)
-                tags.AddRange(failure.Definition.Symptoms.Select(s => s.Signal));
-            string? asset = assets.ContainsKey(storyEvent.Target) ? storyEvent.Target
-                : failure is not null ? failure.Definition.Asset
-                : design.Operations.FirstOrDefault(o => o.Id == storyEvent.Target)?.Asset
-                ?? design.Signals.FirstOrDefault(s => s.Tag == storyEvent.Target)?.Asset;
-            if (asset is not null) tags.AddRange(design.Signals.Where(s => s.Asset == asset).Select(s => s.Tag));
-            if (design.Materials.Any(m => m.Id == storyEvent.Target))
-            {
-                var makers = design.Operations.Where(o => o.Produces.Concat(o.Consumes).Any(f => f.Material == storyEvent.Target)).Select(o => o.Asset).ToHashSet(StringComparer.Ordinal);
-                tags.AddRange(design.Signals.Where(s => s.Asset is { } a && makers.Contains(a)).Select(s => s.Tag));
-            }
-            string description = storyEvent.Reveals ?? DescribeStoryEvent(storyEvent);
+            // The same tags the design-file service names for an upcoming occurrence (DesignStoryLinks).
+            var tags = DesignStoryLinks.Tags(design, storyEvent);
+            string description = DesignStoryLinks.Describe(storyEvent);
             moments.Add(new DesignStoryMoment(storyId, storyEvent.Id, storyEvent.Kind, storyEvent.Target, PlannedUtc(story, index, occurrence), happened,
-                tags.Distinct(StringComparer.Ordinal).Take(6).ToList(), rows.Distinct().ToList(), description) { Occurrence = occurrence });
+                tags, rows.Distinct().ToList(), description) { Occurrence = occurrence });
         }
         return moments;
     }
-
-    private static string DescribeStoryEvent(DesignStoryEvent storyEvent) => storyEvent.Kind switch
-    {
-        StoryEventKind.Fail => $"{storyEvent.Target} fails.",
-        StoryEventKind.Degrade => $"{storyEvent.Target} starts to degrade before it fails.",
-        StoryEventKind.Shift => $"{storyEvent.Target} shifts.",
-        StoryEventKind.Hold => $"A quality check on {storyEvent.Target} fails and opens a hold.",
-        StoryEventKind.RedHerring => $"{storyEvent.Target} shows an anomaly that is not the cause.",
-        StoryEventKind.HiddenCause => $"{storyEvent.Target} changes; this is the underlying cause.",
-        _ => $"Note on {storyEvent.Target}."
-    };
 
     internal static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 }

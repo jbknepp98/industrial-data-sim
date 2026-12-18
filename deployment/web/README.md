@@ -204,6 +204,30 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
   can hand Gage so it sets the plant up in Timebase Connect and in Atlas. The
   Connect brief never contains the database password; Gage asks you for it.
 
+## Design files (no interview)
+
+A plant can also be built from a 3.0 design file written in a Claude session, without the
+AI interview: send it to the page's API as `{"design": { … }}` (up to 2 MiB). Validate and
+preview first; both write nothing.
+
+```sh
+# design.json holds the file; jq wraps it.
+jq '{design: .}' design.json | curl -s -H 'Content-Type: application/json' -d @- http://localhost:8480/api/design-files/validate
+jq '{design: ., hours: 72}' design.json | curl -s -H 'Content-Type: application/json' -d @- http://localhost:8480/api/design-files/preview
+jq '{design: .}' design.json | curl -s -H 'Content-Type: application/json' -d @- http://localhost:8480/api/design-files
+jq '{design: ., confirm: true}' design.json | curl -s -X PUT -H 'Content-Type: application/json' -d @- http://localhost:8480/api/design-files/MyPlant
+curl -s 'http://localhost:8480/api/design-files/MyPlant/stories?pastDays=7&aheadDays=3'
+curl -s http://localhost:8480/api/design-files/MyPlant/integration-spec
+curl -s -X DELETE 'http://localhost:8480/api/plants/MyPlant?confirm=true&deleteDataset=true'
+```
+
+A built file is a page plant like any other: it is listed on **Plants**, browsed, stopped,
+started and removed there, and its Dataset is created and owned by the page. An update
+rebuilds it in place under the same name (its tables and the tag history in its Dataset are
+deleted) and needs `confirm: true`. Every endpoint, option and error code is in
+[plant-simulation.md](../../docs/plant-simulation.md#30-the-design-file-service-design-files-phase-2).
+Like the page, the API has no login: keep it on the host or a trusted network.
+
 ## Operating it
 
 - **Stop:** `docker compose -f deployment/web/compose.snippet.yml stop`, or
@@ -247,6 +271,10 @@ name to `FLOWSIM_WEB_ALLOWED_HOSTS` in `web.env`.
 | `gage.pulse_unreachable` | `TIMEBASE_PULSE_URL`, the network name or the CA file is wrong |
 | `web.database_unconfigured`, database not `ok` in `/api/health` | `FLOWSIM_PG_CONNECTION` is missing or wrong, or `flow-data-sim-pg` is not on the same network |
 | Page answers 421 | Open it as `http://localhost:8480`, or add the host name to `FLOWSIM_WEB_ALLOWED_HOSTS` |
+| `design_file.invalid` | The design file does not validate: fix each issue in `errors` at its path, validate again, then retry |
+| `design_file.plant_exists`, `design_file.dataset_exists` | A plant or Dataset already has the file's simulation name: update the plant (`PUT /api/design-files/{name}` with `confirm: true`) or rename the simulation |
+| `design_file.unchanged` | The file is what the plant already runs: change the file first |
+| `design_file.too_large` | Design-file requests are limited to 2 MiB |
 | `approve.dataset_exists` | Historian already has a Dataset with the plant's name: ask the interviewer for another name, or delete that Dataset in Historian if it is no longer needed |
 | `remove.dataset_failed` | The plant was removed but its Dataset could not be deleted: delete it in Historian → Datasets |
 | `interview.attachment_type`, `interview.attachment_unreadable` | Save the file in a supported format (`.xlsx`, `.docx`, PDF, UTF-8 CSV) and attach it again; the message says which |

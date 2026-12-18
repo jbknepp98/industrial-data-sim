@@ -57,6 +57,9 @@ starts a new plant from one ([the 3.0 interview and page](#30-the-interview-and-
 series and Tables, the demo guide, the Gage prompts and the Connect and Atlas briefs of a
 3.0 plant from its design ([views, guide and briefs from the
 design](#30-views-guide-and-briefs-from-the-design-phase-10)); 2.0 plants keep theirs.
+Design files (plan `docs/12172026_design-files-mcp-evergreen-stories/`): Phase 1 adds
+recurring stories (see [Stories](#stories)); Phase 2 takes a design file written in a Claude
+session directly over HTTP ([the design-file service](#30-the-design-file-service-design-files-phase-2)).
 
 ## Commands
 
@@ -1739,6 +1742,88 @@ fails. The `design.formula.unit` message for a count left in a ratio (h/each whe
 needed) now says what the formula gives and what the field needs, that the count still
 carries its unit, how to divide by a count (`x / (n / 1 [each])`, or multiply by
 `1 [each]`; a bracket unit always follows a number) and gives the rewritten formula.
+
+## 3.0: the design-file service (design files, Phase 2)
+
+Design files are written in a Claude session, not by the AI interview (owner decision,
+December 17, 2026; plan `docs/12172026_design-files-mcp-evergreen-stories/`). PlantSim
+takes a 3.0 design file (`kind: plant-design`, [plant-design-format.md](plant-design-format.md))
+directly: it validates it, previews it with the same deterministic checks the pipeline's
+review runs, builds and hosts it, updates it in place, removes it, reports its story
+moments past and upcoming, and hands back its Connect spec and Atlas starter. 2.0 plant
+models are refused (`design_file.not_a_design`). The logic is `DesignFileService`
+(`Web/DesignFileService.cs`), with typed results and `DesignFileRefusal` (status, code,
+message, validation issues) for every refusal; the endpoints (`Web/WebApp.DesignFiles.cs`)
+are thin, and Phase 3's MCP tools call the same service in process.
+
+**Requests.** The file travels as `{"design": { … }}` (or a string holding the file), with
+the route's options beside it. These routes accept bodies up to **2 MiB**; every other
+route keeps 64 KiB. The host, origin and JSON checks are those of every route (no login,
+LAN only). Errors are `{"error": {"code", "message"}}`, plus `errors` (code, path, message;
+at most 50) when the design did not validate.
+
+| Method and path | Body / query | Answer |
+| --- | --- | --- |
+| `POST /api/design-files/validate` | `design` | 200 `{valid, anchorUtc, simulation, tablePrefix, industry, tables, tags, stories, recurringStories, issues, issuesOmitted}`; an invalid file is `valid: false` with its issues (code, path, message), not an error |
+| `POST /api/design-files/preview` | `design`, `hours` (1-720, default 72) | 200: the run from the history start to now + `hours`, nothing written. `blockingFindings` and `findings` (severity, section, path, problem, fix: tags out of range, idle areas, duplicate rows, KPI bands, nameplates, supply/return pairs, run-time issues such as `design.story.recur_stale`; `DesignReview.EngineFindings`), `tables` (physical names, rows, inserts, updates), `tagCount`, `tagsOutOfRange`, `kpis` (value with its `expect` or built-in band and `inBand`), `areas`, `duplicates`, `occurrences` (recurring stories in the window), `moments` (tags and rows to look at), `issues`; lists are capped and `*Omitted` counts the rest |
+| `POST /api/design-files` | `design`, `backfillDays` (1-60, optional; replaces the file's `backfill`) | 201: built. The plant's own Dataset (named after the simulation), its tables, a file interview that owns it, the design stored as an approved design version, then hosting (backfill, then live). `{simulation, engine, tablePrefix, tagCount, anchorUtc, startUtc, dataset, datasetCreated, tables, interviewId, designId, message}` |
+| `PUT /api/design-files/{name}` | `design`, `confirm: true` | 200: rebuilt in place with the anchor at now (tables dropped and created again, its own Dataset emptied and reused, names kept; the older design version superseded). `{simulation, anchorUtc, startUtc, dataset, datasetEmptied, droppedTables, tables, designId, message}` |
+| `GET /api/design-files/{name}/stories` | `pastDays` (0-30, default 7), `aheadDays` (0-30, default 3) | 200: story moments for demo preparation (below) |
+| `GET /api/design-files/{name}/integration-spec` | `format=markdown` for the Markdown alone | 200 `{simulation, dataset, built: true, spec, atlasStarter, markdown}`: `DesignConnectSpec` for the Dataset the plant writes to |
+| `POST /api/design-files/integration-spec` | `design` | The same for a file not built yet (`built: false`, Dataset named after the simulation); nothing written |
+| `GET /api/design-files`, `GET /api/design-files/{name}` | | Page plants and their state: `source` (`file` or `interview`), engine, Dataset, hosting switch and state, `deliveredThroughUtc` and `lagSeconds`, rows applied, points published and failures since the process started hosting it |
+| `DELETE /api/plants/{name}` | `confirm=true`, `deleteDataset=true` | The page's remove, unchanged (it now runs through `DesignFileService.Remove`) |
+| `GET /api/plants` | | The Plants list, unchanged |
+
+**Refusals** (each message says what to do): `design_file.body_required`,
+`design_file.design_required` (the body is the design itself: wrap it), `design_file.invalid_option`,
+`design_file.empty`, `design_file.invalid_json`, `design_file.not_a_design`,
+`design_file.too_large` (413), `design_file.invalid` (422, with `errors`),
+`design_file.invalid_hours`, `design_file.invalid_backfill_days`, `design_file.invalid_window`,
+`design_file.plant_exists` (a page plant: update it; another tool's: rename),
+`design_file.dataset_exists`, `design_file.name_mismatch` (an update must keep the
+simulation name), `design_file.confirm_required`, `design_file.unchanged`,
+`design_file.plant_not_found`, `design_file.not_design_plant` (a 2.0 plant),
+`design_file.owner_unknown`, `design_file.busy` (the owning interview is mid-turn),
+`design_file.dataset_failed` (502; nothing dropped, the plant runs as before),
+`design_file.rebuild_failed` (500; the old tables were dropped, build the file again),
+`plant.not_owned`, `remove.*` as before, and database failures with their own code (503).
+
+**Ownership.** The page stops, starts, rebuilds and removes only plants approved in one of
+its interviews (`flowsim_interviews.approved_simulation`). A build from a file creates a
+**file interview**: an interview record (flavor design, needs `{"source": "file"}`, no
+messages) that approves the plant, so the Plants tab, the browser, the downloads and remove
+treat it like any page plant, with no schema change. Its design is stored in
+`flowsim_designs` as a version of that interview (notes `source: file`) and approved; an
+update stores the next version (`based_on` the previous) and supersedes the older. An
+update also works for a plant approved in an AI interview: that interview gets the new
+design as its approved draft (its old preview is cleared), so the interview page shows no
+pending change. If the file interview cannot be stored after the tables were admitted, the
+tables and the new Dataset are removed again and the build is refused.
+
+**Shared build steps.** `PlantBuild` (`Web/PlantBuild.cs`) holds the steps every page build
+shares, in one place: the anchor (now, whole seconds), claiming the plant's own Dataset (a
+name Historian already has is refused), admitting the tables (deleting the new Dataset again
+if that fails), registering and hosting, and the rebuild in place (stop, empty the Dataset,
+drop, admit, register, start; a failure before the drop restarts the old plant). The
+interview's Approve (2.0 and 3.0) and rebuild use them with their own errors, unchanged;
+build, update and remove from files run one at a time in the process.
+
+**Story moments** (`GET …/stories`, `DesignFileService.Stories`). `throughUtc` is how far the
+plant has delivered (its tag cursor, at most now). **Past** occurrences, in
+[now − `pastDays`, through], come from the plant's own run (the insight run of the browser
+and demo guide, `DesignInsight.RunMoments`, every occurrence rather than each event's latest),
+so times and rows are those the live plant wrote; each event has its planned and actual time,
+`hoursAgo`, the tags to trend and the rows it wrote (physical table and key). **Upcoming**
+events, in (through, now + `aheadDays`], come from `DesignStorySchedule` (recurring stories)
+and the anchor (one-time stories), with the same tags the engine will record
+(`DesignStoryLinks.Tags`, which the engine's moments now use too) and no rows yet. Each
+occurrence carries its start and end (a recurring story's span from the schedule), whether
+its window or another story moved it, and a trend window from an hour before its start to an
+hour after its end (a past one's stops at what was delivered). An occurrence in progress is
+listed in both: fired events under past, the rest under upcoming. `stories` sums up each story:
+whether it recurs, its latest start up to through and its next start after it. Up to 200
+occurrences per list (the most recent past ones and the nearest upcoming ones are kept).
 
 ## 3.0 engine
 

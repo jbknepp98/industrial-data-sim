@@ -34,6 +34,13 @@ public sealed record DesignInsight(
     /// </summary>
     public DateTimeOffset FromUtc { get; init; }
 
+    /// <summary>
+    /// Every story moment of the run behind this insight (from <see cref="FromUtc"/>), one per
+    /// occurrence of a recurring story, unlike <see cref="Moments"/>, which keeps each story
+    /// event's latest. The design-file service lists past occurrences from it.
+    /// </summary>
+    public IReadOnlyList<DesignStoryMoment> RunMoments { get; init; } = [];
+
     /// <summary>Runs the design from its start to <paramref name="throughUtc"/> and reads the insight off the run.</summary>
     public static DesignInsight Compute(PlantDesign design, DateTimeOffset throughUtc, DateTimeOffset nowUtc)
     {
@@ -62,7 +69,7 @@ public sealed record DesignInsight(
             .Select(s => new DesignAssetNow(s.Asset, s.State, s.Category, s.Start)).ToList();
         return new DesignInsight(run.EndUtc, nowUtc, runTime, kpis, buffers, assets, DesignPreview.Areas(run), run.StoryMoments, run.Failures.Count)
         {
-            FromUtc = run.StartUtc
+            FromUtc = run.StartUtc, RunMoments = run.StoryMoments
         };
     }
 }

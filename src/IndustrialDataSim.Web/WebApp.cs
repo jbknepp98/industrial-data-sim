@@ -22,13 +22,14 @@ namespace IndustrialDataSim.Web;
 ///
 /// Safety: the page has no login. It listens on loopback by default and is
 /// meant to be published only on the host (127.0.0.1:&lt;port&gt;) or a trusted
-/// network. Requests are limited to 64 KiB; bodies must be JSON; Host headers
+/// network. Requests are limited to 64 KiB (an attachment upload to 10 MB of file,
+/// a design-file route, WebApp.DesignFiles.cs, to 2 MiB); bodies must be JSON; Host headers
 /// must be in FLOWSIM_WEB_ALLOWED_HOSTS; and every state-changing request
-/// (POST, DELETE) whose Origin header is present must come from the page's own
+/// (POST, PUT, DELETE) whose Origin header is present must come from the page's own
 /// origin. Browsers always send Origin on these requests, so another web page
 /// cannot drive the API; scripts on the host that send no Origin are allowed.
 /// </summary>
-public static class WebApp
+public static partial class WebApp
 {
     public const long MaxRequestBytes = 64 * 1024;
     /// <summary>One attachment upload: a 10 MB file as base64 (4/3 larger) plus its JSON wrapper.</summary>
@@ -55,6 +56,10 @@ public static class WebApp
         builder.Services.AddSingleton(services);
         var hosting = new PlantHostingService(services.Plants, services.Registry, services.Historian, services.Dataset, services.Log, services.HostingOptions);
         builder.Services.AddSingleton(hosting);
+        // Design files (and, from Phase 3, the MCP tools) go through one service instance, so
+        // its build, update and remove run one at a time.
+        var designFiles = new DesignFileService(services, hosting);
+        builder.Services.AddSingleton(designFiles);
         if (options.HostPlants) builder.Services.AddHostedService(_ => hosting);
 
         var app = builder.Build();
@@ -87,7 +92,8 @@ public static class WebApp
         }));
 
         MapInterviews(app, services, hosting, new WebPlantDirectory(services, hosting));
-        MapPlants(app, services, hosting);
+        MapPlants(app, services, hosting, designFiles);
+        MapDesignFiles(app, designFiles);
         MapDesigns(app, services);
         MapBrowse(app, services, hosting);
         app.MapGet("/api/health", async (bool? refresh, CancellationToken stop) =>
@@ -515,38 +521,20 @@ public static class WebApp
     private static async Task<IResult> ApproveDesign(Guid id, InterviewRecord record, JsonObject needs, string draftHash,
         WebServices services, PlantHostingService hosting, CancellationToken stop)
     {
-        var now = services.Clock();
-        var anchor = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
+        var anchor = PlantBuild.AnchorNow(services);
         var loaded = IndustrialDataSim.Core.Design.DesignLoader.Load(record.DraftModelJson!, anchor);
         if (!loaded.IsValid) return DraftInvalid(loaded.Errors, design: true);
         var model = new DesignRuntimeModel(loaded.Design!);
 
-        string? dataset = null;
-        if (services.Datasets is { } datasets)
-        {
-            if (await datasets.Exists(model.Simulation, stop)) return DatasetTaken(model.Simulation);
-            try { await datasets.Create(model.Simulation, stop); }
-            catch (RuntimeFailure failure) when (failure.Error.Code == "historian.dataset_exists") { return DatasetTaken(model.Simulation); }
-            dataset = model.Simulation;
-        }
-        PlantRegistration registration;
-        try { registration = services.Plants.Admit(model, record.DraftModelJson!); }
-        catch (RuntimeFailure)
-        {
-            if (dataset is not null)
-            {
-                try { await services.Datasets!.Delete(dataset, CancellationToken.None); }
-                catch (RuntimeFailure cleanup) { services.Log.Write("plant.dataset_cleanup_failed", model.Simulation, new { code = cleanup.Error.Code, message = $"The plant was not admitted, and its new Dataset {dataset} could not be deleted again: {cleanup.Message} Delete it in Historian → Datasets." }); }
-            }
-            throw;
-        }
+        var (taken, dataset) = await PlantBuild.ClaimDataset(services, model.Simulation, stop);
+        if (taken) return DatasetTaken(model.Simulation);
+        var registration = await PlantBuild.AdmitOrRelease(services, model, record.DraftModelJson!, dataset);
         if (!services.Interviews.MarkApproved(id, model.Simulation))
             return Error(StatusCodes.Status409Conflict, "approve.already_approved", "This interview was approved by another request a moment ago. See the Plants tab.");
         needs[ApprovedDraftKey] = draftHash;
         needs[InterviewSession.ChangeBriefedKey] = false;
         services.Interviews.SaveState(id, needs.ToJsonString(), record.DraftModelJson, record.PreviewJson);
-        services.Registry.Add(model.Simulation, id, dataset ?? services.Dataset, datasetCreated: dataset is not null);
-        hosting.StartPlant(model.Simulation);
+        PlantBuild.RegisterAndHost(services, hosting, model.Simulation, id, dataset);
         MarkDesignApproved(id, needs, services);
         var tables = model.Tables.Select(t => model.TablePrefix + t.Purpose).ToList();
         services.Log.Write("plant.approved", model.Simulation, new { interviewId = id, engine = model.Engine, anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc, tables = tables.Count, tags = model.Tags.Count, dataset = dataset ?? services.Dataset, datasetCreated = dataset is not null });
@@ -574,7 +562,7 @@ public static class WebApp
     /// readable and reusable). The plant already runs, so a store failure here is logged, not
     /// returned: it never undoes the approval.
     /// </summary>
-    private static void MarkDesignApproved(Guid interviewId, JsonObject needs, WebServices services)
+    internal static void MarkDesignApproved(Guid interviewId, JsonObject needs, WebServices services)
     {
         if (services.Designs is not { } designs || !Guid.TryParse(needs[InterviewState.DesignKey]?["id"]?.GetValue<string>(), out var approved)) return;
         try
@@ -676,8 +664,7 @@ public static class WebApp
         if (InterviewState.IsDesign(record.DraftModelJson)) return await ApproveDesign(id, record, needs, draftHash, services, hosting, stop);
 
         // The anchor is fixed now, in whole seconds like the CLI; the history ends here.
-        var now = services.Clock();
-        var anchor = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
+        var anchor = PlantBuild.AnchorNow(services);
         var loaded = PlantModelLoader.Load(record.DraftModelJson, anchor);
         if (!loaded.IsValid)
             return Results.Json(new
@@ -690,33 +677,16 @@ public static class WebApp
         // The plant's own Dataset, named like the simulation, is created first.
         // A name some Dataset already has is refused, so the page never writes
         // to a Dataset it did not create. If admission then fails, the new
-        // Dataset is deleted again, leaving nothing behind.
-        string? dataset = null;
-        if (services.Datasets is { } datasets)
-        {
-            if (await datasets.Exists(model.Simulation, stop)) return DatasetTaken(model.Simulation);
-            try { await datasets.Create(model.Simulation, stop); }
-            catch (RuntimeFailure failure) when (failure.Error.Code == "historian.dataset_exists") { return DatasetTaken(model.Simulation); }
-            dataset = model.Simulation;
-        }
-        PlantRegistration registration;
-        try { registration = services.Plants.Admit(model, record.DraftModelJson); }
-        catch (RuntimeFailure)
-        {
-            if (dataset is not null)
-            {
-                try { await services.Datasets!.Delete(dataset, CancellationToken.None); }
-                catch (RuntimeFailure cleanup) { services.Log.Write("plant.dataset_cleanup_failed", model.Simulation, new { code = cleanup.Error.Code, message = $"The plant was not admitted, and its new Dataset {dataset} could not be deleted again: {cleanup.Message} Delete it in Historian → Datasets." }); }
-            }
-            throw;
-        }
+        // Dataset is deleted again, leaving nothing behind (PlantBuild).
+        var (taken, dataset) = await PlantBuild.ClaimDataset(services, model.Simulation, stop);
+        if (taken) return DatasetTaken(model.Simulation);
+        var registration = await PlantBuild.AdmitOrRelease(services, new LegacyPlantModel(model), record.DraftModelJson, dataset);
         if (!services.Interviews.MarkApproved(id, model.Simulation))
             return Error(StatusCodes.Status409Conflict, "approve.already_approved", "This interview was approved by another request a moment ago. See the Plants tab.");
         needs[ApprovedDraftKey] = draftHash;
         needs[InterviewSession.ChangeBriefedKey] = false;
         services.Interviews.SaveState(id, needs.ToJsonString(), record.DraftModelJson, record.PreviewJson);
-        services.Registry.Add(model.Simulation, id, dataset ?? services.Dataset, datasetCreated: dataset is not null);
-        hosting.StartPlant(model.Simulation);
+        PlantBuild.RegisterAndHost(services, hosting, model.Simulation, id, dataset);
         services.Log.Write("plant.approved", model.Simulation, new { interviewId = id, anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc, tables = PlantSchema.TablesFor(model).Count, dataset = dataset ?? services.Dataset, datasetCreated = dataset is not null });
         return Results.Json(new
         {
@@ -763,7 +733,7 @@ public static class WebApp
 
     // ---------------- plants ----------------
 
-    private static void MapPlants(WebApplication app, WebServices services, PlantHostingService hosting)
+    private static void MapPlants(WebApplication app, WebServices services, PlantHostingService hosting, DesignFileService designFiles)
     {
         app.MapGet("/api/plants", () =>
         {
@@ -808,46 +778,11 @@ public static class WebApp
             return Results.Json(new { simulation = name, hosting = hosting.Status(name) }, Json);
         });
 
+        // Remove is the design-file service's (DesignFileService.Remove): the same checks, steps and answers for the page and for design files.
         app.MapDelete("/api/plants/{name}", async (string name, bool? confirm, bool? deleteDataset) =>
         {
-            if (confirm != true)
-                return Error(StatusCodes.Status400BadRequest, "remove.confirm_required", "Removing drops the plant's tables. Confirm in the page (it sends ?confirm=true).");
-            if (Ownership(services, name) is { } refused) return refused;
-            try
-            {
-                // Read the entry first: removing the plant deletes its registry row.
-                var entry = services.Registry.Find(name);
-                string? dataset = entry?.DatasetCreated == true ? entry.Dataset : null;
-                if (deleteDataset == true && (dataset is null || services.Datasets is null))
-                {
-                    string target = (entry?.Dataset ?? services.Dataset) is { } other ? "the Dataset " + other : "a Dataset";
-                    return Error(StatusCodes.Status409Conflict, "remove.dataset_not_owned",
-                        $"This plant writes to {target} that the page did not create, so the page never deletes it. Remove the plant without deleting its Dataset. Nothing was removed.");
-                }
-
-                await hosting.StopPlant(name);
-                int dropped = services.Plants.Remove(name);
-                hosting.Forget(name);
-                if (deleteDataset != true)
-                {
-                    services.Log.Write("plant.removed", name, new { droppedTables = dropped, dataset = entry?.Dataset, datasetDeleted = false });
-                    return Results.Json(new { simulation = name, droppedTables = dropped, datasetDeleted = false,
-                        message = entry?.Dataset is { } kept
-                            ? $"Tables and registration removed. The Dataset {kept} and its tags were kept; delete it in Historian when it is no longer needed."
-                            : "Tables and registration removed. Historian tags already published are not affected." }, Json);
-                }
-                try { await services.Datasets!.Delete(dataset!, CancellationToken.None); }
-                catch (RuntimeFailure failure)
-                {
-                    services.Log.Write("plant.removed", name, new { droppedTables = dropped, dataset, datasetDeleted = false, code = failure.Error.Code });
-                    return Error(StatusCodes.Status502BadGateway, "remove.dataset_failed",
-                        $"The plant's tables and registration were removed, but its Dataset {dataset} could not be deleted: {failure.Message} Delete it in Historian → Datasets.");
-                }
-                services.Log.Write("plant.removed", name, new { droppedTables = dropped, dataset, datasetDeleted = true });
-                return Results.Json(new { simulation = name, droppedTables = dropped, datasetDeleted = true,
-                    message = $"Tables, registration and the Dataset {dataset} with all its tags were removed." }, Json);
-            }
-            catch (RuntimeFailure failure) { return Failure(failure); }
+            try { return Results.Json(await designFiles.Remove(name, confirm == true, deleteDataset == true), Json); }
+            catch (DesignFileRefusal refusal) { return Refused(refusal); }
         });
 
         // Each download serves either engine: a 2.0 plant from its model as before, a 3.0
@@ -901,13 +836,13 @@ public static class WebApp
     /// fixed now, and start it. Connect and Atlas setups that use its tables and
     /// tags keep working; the old data is gone. Each step that can fail before
     /// the tables are dropped leaves the old plant as it was and restarts it.
+    /// The steps are PlantBuild.ReplaceInPlace, shared with the design-file service.
     /// </summary>
     private static async Task<IResult> Rebuild(Guid id, InterviewRecord record, string existing, JsonObject needs, string draftHash,
         WebServices services, PlantHostingService hosting)
     {
         if (Ownership(services, existing) is { } refused) return refused;
-        var now = services.Clock();
-        var anchor = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
+        var anchor = PlantBuild.AnchorNow(services);
         // A design interview rebuilds with the 3.0 engine, a 2.0 interview with the 2.0 engine:
         // the order of the steps and the rollback below are the same for both.
         bool design = InterviewState.IsDesign(record.DraftModelJson!);
@@ -929,38 +864,19 @@ public static class WebApp
         if (model.Simulation != existing)
             return Error(StatusCodes.Status409Conflict, "approve.name_changed", $"The new draft is named {model.Simulation}, but this interview changes {existing}. Ask the interviewer to {(design ? "design" : "compose")} it again as {existing}.");
 
-        var entry = services.Registry.Find(existing);
-        bool wasEnabled = entry?.HostingEnabled != false;
-        await hosting.StopPlant(existing);
-        string? dataset = entry?.DatasetCreated == true && services.Datasets is not null ? entry.Dataset : null;
-        if (dataset is not null)
+        var replaced = await PlantBuild.ReplaceInPlace(services, hosting, existing, model, record.DraftModelJson!, id);
+        switch (replaced.Failure)
         {
-            try
-            {
-                await services.Datasets!.Delete(dataset, CancellationToken.None);
-                await services.Datasets.Create(dataset, CancellationToken.None);
-            }
-            catch (RuntimeFailure failure)
-            {
-                if (wasEnabled) hosting.StartPlant(existing);
-                services.Log.Write("plant.rebuild_failed", existing, new { step = "dataset", code = failure.Error.Code });
+            case ReplaceFailure.Dataset:
                 return Error(StatusCodes.Status502BadGateway, "approve.dataset_failed",
-                    $"{existing} was not rebuilt: its Dataset {dataset} could not be emptied ({failure.Message}). Its tables are unchanged. Check Historian → Datasets, then approve again.");
-            }
+                    $"{existing} was not rebuilt: its Dataset {replaced.EmptiedDataset} could not be emptied ({replaced.FailureMessage}). Its tables are unchanged. Check Historian → Datasets, then approve again.");
+            case ReplaceFailure.Admit:
+                return Error(StatusCodes.Status500InternalServerError, "approve.rebuild_failed",
+                    $"{existing}'s old tables were removed, but the new plan could not be admitted: {replaced.FailureMessage} Ask the interviewer to {(design ? "design" : "compose")} and preview the change again, then approve.");
         }
-        int dropped = services.Plants.Remove(existing);
-        hosting.Forget(existing);
-        PlantRegistration registration;
-        try { registration = services.Plants.Admit(model, record.DraftModelJson!); }
-        catch (RuntimeFailure failure)
-        {
-            services.Log.Write("plant.rebuild_failed", existing, new { step = "admit", code = failure.Error.Code, droppedTables = dropped });
-            return Error(StatusCodes.Status500InternalServerError, "approve.rebuild_failed",
-                $"{existing}'s old tables were removed, but the new plan could not be admitted: {failure.Message} Ask the interviewer to {(design ? "design" : "compose")} and preview the change again, then approve.");
-        }
-        services.Registry.Add(existing, id, dataset ?? entry?.Dataset ?? services.Dataset, datasetCreated: dataset is not null);
-        services.Registry.SetHostingEnabled(existing, true);
-        hosting.StartPlant(existing);
+        var registration = replaced.Registration!;
+        int dropped = replaced.DroppedTables;
+        string? dataset = replaced.EmptiedDataset;
         needs[ApprovedDraftKey] = draftHash;
         needs[InterviewSession.ChangeBriefedKey] = false;
         services.Interviews.SaveState(id, needs.ToJsonString(), record.DraftModelJson, record.PreviewJson);
@@ -972,7 +888,7 @@ public static class WebApp
             simulation = existing, replaced = true,
             tablePrefix = model.TablePrefix, tagRoot,
             anchorUtc = registration.AnchorUtc, startUtc = registration.StartUtc,
-            dataset = dataset ?? entry?.Dataset ?? services.Dataset, datasetEmptied = dataset is not null,
+            dataset = replaced.Dataset, datasetEmptied = dataset is not null,
             tables = model.Tables.Select(t => model.TablePrefix + t.Purpose).ToList(),
             message = $"{existing} was rebuilt from the new plan: its old tables{(dataset is null ? "" : " and the tag history in " + dataset)} were deleted, and it is backfilling, then runs live."
         }, Json, statusCode: StatusCodes.Status201Created);

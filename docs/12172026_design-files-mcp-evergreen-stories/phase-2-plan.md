@@ -69,7 +69,7 @@ body limit (2 MiB accepted on these routes, 64 KiB elsewhere), interview approva
 
 <success-criteria>
 <automated-verification>
-- [ ] Build and full suite on the Mini
+- [x] Build and full suite on the Mini
 </automated-verification>
 <end-to-end-verification>
 - [ ] On a test container on the Mini (port 8481, `PlanTest` names, only after the owner
@@ -84,3 +84,60 @@ Commit ("Design files 2: design-file service"), push to the Mini, then Phase 3.
 </post-verification>
 
 </plan>
+
+<implementation-note date="2026-12-17">
+One commit, "Design files 2: design-file service". Full suite on the Mini: 1723 passing (1715 before;
+8 new in `DesignFileServiceTests`: 7 run without a database, 1 needs `FLOWSIM_TEST_PG`), and
+every existing web, interview and design test unchanged. Postgres-gated tests were not run (no
+`FLOWSIM_TEST_PG` on the Mini): build, update, live stories, status and remove of a hosted plant
+are covered by `AFileIsBuiltHostedUpdatedInPlaceReportedAndRemoved` but not yet executed. The
+end-to-end item (test container on 8481) is not done: it needs the owner's go-ahead.
+
+Built: `Web/DesignFileService.cs` (service, typed results, `DesignFileRefusal`),
+`Web/WebApp.DesignFiles.cs` (endpoints, 2 MiB body limit on these routes), `Web/PlantBuild.cs`
+(the shared build steps: anchor, claim Dataset, admit or release, register and host, rebuild in
+place), `Core/Design/DesignStoryLinks.cs` (tags and description of a story event from the design;
+the engine's `BuildMoments` now uses it, same output), `DesignInsight.RunMoments` (every moment of
+the insight run, one per occurrence). The interview's Approve (2.0 and 3.0) and rebuild now call
+`PlantBuild` with their own errors and answers, unchanged; `DELETE /api/plants/{name}` calls
+`DesignFileService.Remove` with the same codes and answers. Docs: `docs/plant-simulation.md`
+(design-file service section, endpoint table, refusals), `deployment/web/README.md`.
+
+Deviations and decisions:
+- **Ownership through a file interview.** Stop/start/remove/browse/downloads all key on
+  `flowsim_interviews.approved_simulation`, and designs are stored per interview. Rather than a
+  second ownership mechanism or a schema change, a file build creates an interview record (flavor
+  design, needs `{"source": "file"}`, no messages) that approves the plant, and stores the design
+  as its version (notes `source: file`). If that record cannot be written after admission, the
+  tables and the new Dataset are removed again.
+- **Update works for any page 3.0 plant**, including one approved in an AI interview: that
+  interview gets the new design as its approved draft (its old preview cleared) and a new design
+  version superseding the old. 2.0 plants are refused (`design_file.not_design_plant`).
+  `confirm` is checked before any database read (so a missing confirm never touches anything); the
+  name must match (`design_file.name_mismatch`). "Unchanged" compares compact JSON of the stored and
+  new design (key order matters).
+- **Preview returns a bounded summary**, not the raw `DesignPreviewReport` (its per-tag coarse
+  samples and example rows would make MCP answers huge): findings from `DesignReview.EngineFindings`
+  (which already includes `DesignSanity` and duplicates), tables, tags out of range, KPIs with their
+  band, areas, duplicates, occurrences, moments and run-time issues, each list capped with an
+  omitted count.
+- **Body shape** `{"design": ...}` (object or string) with options beside it; a bare design is
+  refused with how to wrap it. `backfillDays` rewrites the file's `backfill` and the stored design
+  carries it.
+- **Extra endpoints** for parity with the service (and Phase 3): `GET /api/design-files` and
+  `GET /api/design-files/{name}` (status), `POST /api/design-files/integration-spec` (spec of a
+  file not built yet). `DELETE` and `GET /api/plants` are reused as planned.
+- **Stories**: past from the hosted plant's insight run (`RunMoments`, window at most 30 days,
+  the insight's own window), upcoming from `DesignStorySchedule` and one-time anchors in
+  (delivered-through, now + aheadDays]; an occurrence in progress appears in both lists. Each
+  occurrence has a trend window (start − 1 h to end + 1 h, a past one capped at what was
+  delivered), and each past event `hoursAgo`.
+- Build, update and remove from this service run one at a time per process (a semaphore).
+
+Found, not fixed (outside this phase): previewing `recurring-stories-demo.json` anchored at an
+arbitrary current time (not the fixture's 12:00 anchor) reported one blocking run-time finding,
+`design.formula.runtime` at `$.signals[56].formula` ("Signal Hall3.Site.OutdoorAirC has no sample
+yet"), apparently an ordering edge at the run's first instant that depends on the anchor. The test
+fixes the clock to the fixture's anchor; the data hall designs should get an `else` fallback (or
+the engine a fix) before the pilot.
+</implementation-note>
