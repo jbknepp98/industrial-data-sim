@@ -1,0 +1,35 @@
+{
+  "name": "plantsim",
+  "description": "Interview the presenter about a Timebase demo, write the PlantSim design file with them, then validate, preview, build and run the simulated plant over the PlantSim MCP server, and prepare each demo from its recurring stories",
+  "version": "1.0.0",
+  "author": {
+    "name": "Flow Software"
+  },
+  "license": "MIT",
+  "privacyPolicyUrl": "https://flow-software.com/privacy",
+  "keywords": [
+    "flow",
+    "timebase",
+    "plantsim",
+    "simulation",
+    "demo",
+    "design file",
+    "mcp"
+  ],
+  "userConfig": {
+    "plantsimUrl": {
+      "type": "string",
+      "title": "PlantSim MCP address",
+      "description": "The PlantSim web container's MCP address, ending in /mcp. It answers only on the host names in its FLOWSIM_WEB_ALLOWED_HOSTS.",
+      "default": "http://jeffs-mac-mini.local:8480/mcp",
+      "required": true
+    }
+  },
+  "skills": "./skills/",
+  "mcpServers": {
+    "plantsim": {
+      "type": "http",
+      "url": "${user_config.plantsimUrl}"
+    }
+  }
+}

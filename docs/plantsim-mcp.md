@@ -25,6 +25,15 @@ every request is refused with 421 `web.host_not_allowed`. On the same machine,
 `http://localhost:8480/mcp` works with the default list. Run `/mcp` in Claude Code to check that
 `plantsim` is connected; the server's instructions explain the workflow to the session.
 
+## Plugin for Cowork and Claude Code
+
+`plugins/plantsim/` is a Claude plugin that bundles this server (address asked at install,
+default `http://jeffs-mac-mini.local:8480/mcp`) with two skills: `design-demo-plant` interviews
+the presenter, writes the design file with them, validates, previews and (after their yes)
+builds the plant; `run-demo-plant` prepares each demo from the latest story occurrences and
+handles pauses, changes and removal. Install it in Cowork from a zip of that folder; see its
+`README.md`.
+
 ## Workflow
 
 1. **`get_design_format`** — read the format reference. Without `section` it returns the
