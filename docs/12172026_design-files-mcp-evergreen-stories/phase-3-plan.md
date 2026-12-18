@@ -56,7 +56,7 @@ installed copy in `~/.claude/skills` in sync).
 - [x] Build and full suite on the Mini
 </automated-verification>
 <end-to-end-verification>
-- [ ] On the Mini test container (port 8481, after the owner confirms the run): connect a Claude
+- [x] On the Mini test container (port 8481, after the owner confirms the run): connect a Claude
       Code session with `claude mcp add`, list tools, validate/preview/build `PlanTestRecur`, read
       story moments and integration spec, remove it with its Dataset.
 </end-to-end-verification>
@@ -135,4 +135,28 @@ Deviations and decisions:
 
 Open: the end-to-end check on a test container (above); Phase 4 (version, release notes, KB
 article, image). `docs/kb` is not in this copy.
+</implementation-note>
+
+<implementation-note date="2026-12-18" topic="end-to-end">
+Owner approved the live run ("keep going through phase 4"). Image
+`flow-data-simulator-web:3.0.0-rc.1-dev-40c4809` built on the Mini, run as `plantsim-test` on
+0.0.0.0:8481 with `~/plant-simulator`'s env and certs on `timebase_default`; health ok, Gage ok.
+Driven from the MacBook over the LAN (`http://jeffs-mac-mini.local:8481/mcp`) with a JSON-RPC
+script (Streamable HTTP; `claude mcp add` would only add the same client): 16 tools listed;
+`get_design_format`, `list_examples`; `validate_design` (a bad `recur` gives
+`design.story.recur_invalid` at its path; the fixture renamed `PlanTestRecur` with a 7-day
+backfill is valid); `preview_design` 72 h (0 blocking findings); `update_plant` without confirm
+refused; `build_plant` → Dataset created, Live in about 5 s (1.47 M points, 956 rows);
+`plant_status`, `list_plants`; `story_moments` (past occurrence of `row_c_warm` with trend window,
+tags and rows keyed `CHG-PDU-001`; next starts of all three stories);
+`get_integration_spec` (Markdown); `get_table_rows` (list, then rows); `get_tag_values`;
+`update_plant` with confirm (tables recreated, Dataset emptied, Live again); `remove_plant`
+without confirm refused, with confirm and `deleteDataset` removed 16 tables and the Dataset.
+Container removed afterwards; the Mini's `plant-simulator-web` (8480) untouched.
+
+Found (fixed in Phase 4): `get_table_rows` needs the prefixed table name (the plain name
+`change_requests` is refused); the integration spec names `~/flow-data-simulator/config/postgres.env`
+for the reader password, which is not where the Mini keeps it; a recurring story whose `first`
+lies beyond the backfill (`gen_start`, first 2-10 d, backfill 7 d) has no occurrence yet when the
+plant is built and nothing warns about it.
 </implementation-note>
